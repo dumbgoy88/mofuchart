@@ -18,7 +18,7 @@ from .models import Analysis
 from .separation import available, separate
 from .timing import estimate_timing, override_timing
 
-VERSION = "v5"
+VERSION = "v6"
 
 
 def cache_directory() -> Path:
@@ -42,9 +42,14 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
             stems = {name: librosa.stft(wave, n_fft=1024, hop_length=HOP) for name, wave in waveforms.items()}
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"Demucs unavailable ({exc}). Using HPSS.", file=sys.stderr)
-    onsets, pulse, bass, refined, stem_onsets = onset_evidence(
-        spectrum, abs(harmonic), abs(percussive), samples, stems
+    mix_onsets, pulse, bass, refined, _ = onset_evidence(
+        spectrum, abs(harmonic), abs(percussive), samples, {}
     )
+    onsets, stem_onsets = mix_onsets, {}
+    if stems:
+        onsets, _, _, _, stem_onsets = onset_evidence(
+            spectrum, abs(harmonic), abs(percussive), samples, stems
+        )
     silence = silence_regions(rms, duration)
     intensity = np.minimum(1, normalize(rms, 90))
     if np.max(rms) < 1e-5:
@@ -52,7 +57,8 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
     else:
         pitch, vocal = melody_features(stems.get("vocals", harmonic), spectrum, len(rms))
     weights = {}
-    for onset in onsets:
+    # Keep the editor beat grid stable when the user switches separation backends.
+    for onset in mix_onsets:
         weights[onset.time] = max(
             weights.get(onset.time, 0), onset.confidence * (onset.bass + 0.4 * onset.percussion)
         )
