@@ -37,7 +37,7 @@ PROFILE_WEIGHTS = {
 # The auto sliders start from balanced; only the ones you move override candidates.
 STYLE_WEIGHTS = {"auto": PROFILE_WEIGHTS["balanced"], **PROFILE_WEIGHTS}
 FORMATS = {
-    "heartbeat": "Project Heartbeat · Verified",
+    "heartbeat": "Project Heartbeat · Native",
     "megamix": "Mega Mix+ · Experimental",
     "ppd": "PPD · Experimental",
 }
