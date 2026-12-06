@@ -125,6 +125,8 @@ def section_structure(
 
     novelty = np.r_[1, 1 - np.diag(similarity, k=1)]
     choir_level = float(np.quantile(levels, 0.63))
+    quiet_level = min(0.35, float(np.quantile(levels, 0.25)))
+    sparse_vocal = min(0.23, float(np.quantile(voices, 0.25)))
     sections = []
     for i, cluster in enumerate(clusters):
         if clusters.count(cluster) > 1 and np.mean([levels[j] for j, c in enumerate(clusters) if c == cluster]) >= choir_level:
@@ -133,7 +135,7 @@ def section_structure(
             label = "intro"
         elif len(clusters) > 2 and i == len(clusters) - 1:
             label = "outro"
-        elif levels[i] < 0.35 or (voices[i] < 0.23 and novelty[i] > 0.15):
+        elif levels[i] < quiet_level or (voices[i] < sparse_vocal and novelty[i] > 0.15):
             label = "break"
         else:
             label = "verse"

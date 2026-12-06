@@ -41,7 +41,7 @@ def estimate_stars(events, duration: float, difficulty: Difficulty) -> float:
     if not events:
         return 1.0
     nps = sum(len(event.buttons) for event in events) / duration
-    peak = peak_count([event.time for event in events for _ in event.buttons], 1000)
+    peak = peak_count([event.time for event in events for _ in range(2 if event.kind == "DoubleNote" else len(event.buttons))], 1000)
     special = np.mean([len(e.buttons) > 1 or e.kind != "Note" or e.hold or e.buttons[0] >= 4 for e in events])
     offbeat = np.mean([event.subdivision != 0 for event in events])
     shifts = [np.hypot(a.positions[0][0] - b.positions[0][0], a.positions[0][1] - b.positions[0][1])

@@ -16,7 +16,7 @@ from .features import HOP, STEP, melody_features, normalize, onset_evidence, sec
 from .models import Analysis
 from .timing import estimate_timing, override_timing
 
-VERSION = "v1"
+VERSION = "v2"
 
 
 def cache_directory() -> Path:
@@ -40,7 +40,12 @@ def extract(path: Path, digest: str) -> Analysis:
         pitch, vocal = [None] * len(rms), np.zeros(len(rms))
     else:
         pitch, vocal = melody_features(harmonic, spectrum, len(rms))
-    timing = estimate_timing(pulse, bass, refined, STEP, duration)
+    weights = {}
+    for onset in onsets:
+        weights[onset.time] = max(
+            weights.get(onset.time, 0), onset.confidence * (onset.bass + 0.4 * onset.percussion)
+        )
+    timing = estimate_timing(pulse, bass, refined, STEP, duration, np.array([weights[t] for t in refined]))
     sections = section_structure(abs(harmonic), intensity, vocal, timing, duration)
     return Analysis(
         digest, duration, integrated_loudness(path), timing, onsets, sections, silence, STEP,

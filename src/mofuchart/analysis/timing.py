@@ -44,8 +44,30 @@ def bar_phase(accents: np.ndarray, beats: np.ndarray, step: float) -> tuple[int,
     return meter, phase
 
 
+def steady_pulse(
+    transients: np.ndarray, weights: np.ndarray, bpm: float, duration: float,
+) -> tuple[float, float] | None:
+    """Lock to one exact tempo only if the phase persists across the recording."""
+    if len(transients) < 12 or not np.any(weights):
+        return None
+    phases = np.arange(-0.02 * bpm, 0.02 * bpm + 0.0125, 0.025) + bpm
+    wave = np.exp((2j * np.pi / 60) * phases[:, None] * transients)
+    totals = wave @ weights
+    best = int(np.argmax(abs(totals)))
+    reference = np.angle(totals[best])
+    if abs(totals[best]) / sum(weights) < 0.065:
+        return None
+    bins = np.minimum(7, (transients * 8 / duration).astype(int))
+    angles = np.array([np.angle(wave[best, bins == i] @ weights[bins == i]) for i in range(8)])
+    if np.count_nonzero(np.cos(angles - reference) >= 0.85) < 7:
+        return None
+    locked = float(phases[best])
+    return locked, float(reference * 60 / (2 * np.pi * locked))
+
+
 def estimate_timing(
     pulse: np.ndarray, accents: np.ndarray, transients: np.ndarray, step: float, duration: float,
+    weights: np.ndarray,
 ) -> TimingMap:
     lags, strength = periodicity(pulse, step)
     bpms = 60 / (lags * step)
@@ -54,6 +76,22 @@ def estimate_timing(
     if not len(transients) or duration < 2:
         beats = np.arange(0, duration + 0.5, 0.5)
         return TimingMap(120, beats.tolist(), beats[::4].tolist(), [TempoSegment(0, 120)], 4, 0)
+
+    lock = steady_pulse(transients, weights, global_bpm, duration)
+    if lock:
+        bpm, anchor = lock
+        period = 60 / bpm
+        first = anchor + np.floor(-anchor / period) * period
+        beats = np.arange(first, duration + period, period)
+        meter, phase = bar_phase(accents, beats, step)
+        downbeats = beats[phase::meter]
+        downbeats = np.r_[downbeats[0] - meter * period, downbeats] if downbeats[0] > 0 else downbeats
+        residual = abs((transients - anchor + period / 2) % period - period / 2)
+        confidence = float(np.average(residual < 0.04, weights=weights))
+        return TimingMap(
+            round(bpm, 3), beats.tolist(), downbeats.tolist(),
+            [TempoSegment(float(downbeats[0]), round(bpm, 3))], meter, confidence,
+        )
 
     window = round(10 / step)
     stride = round(2 / step)
@@ -71,7 +109,7 @@ def estimate_timing(
         np.arange(len(pulse)), centers, median_filter(local_bpms, size=3, mode="nearest")
     )
     _, frames = librosa.beat.beat_track(
-        onset_envelope=pulse, sr=round(1 / step) * 128, hop_length=128,
+        onset_envelope=pulse, sr=round(128 / step), hop_length=128,
         bpm=continuous_bpm, tightness=90, trim=False,
     )
     rough = frames * step
