@@ -13,6 +13,7 @@ def main() -> int:
         print("Install the GUI with `uv sync --locked --extra gui`.", file=sys.stderr)
         return 1
 
+    from .style import puppy_icon
     from .window import MainWindow
 
     app = QApplication(sys.argv)
@@ -23,6 +24,7 @@ def main() -> int:
     font.setFamilies(["Inter", "Noto Sans CJK JP", "Sans Serif"])
     font.setPointSize(10)
     app.setFont(font)
+    app.setWindowIcon(puppy_icon())
     window = MainWindow()
     window.show()
     return app.exec()

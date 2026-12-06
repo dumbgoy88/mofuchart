@@ -14,6 +14,7 @@ def timestamp(ms: int) -> str:
 
 class Track(QWidget):
     seek = Signal(int)
+    section = Signal(int)
 
     def __init__(self):
         super().__init__()
@@ -24,6 +25,7 @@ class Track(QWidget):
         self.zoom = 1
         self.scroll = 0.0
         self.loop = None
+        self.selection = None
         self.setCursor(Qt.CursorShape.CrossCursor)
 
     def interval(self):
@@ -39,6 +41,12 @@ class Track(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.data and event.position().y() <= 21:
+                start, length = self.interval()
+                time = start + length * event.position().x() / max(1, self.width())
+                for index, (begin, end, _) in enumerate(self.data.sections):
+                    if begin <= time < end:
+                        self.section.emit(index)
             self.seek_event(event)
 
     def mouseMoveEvent(self, event):
@@ -74,7 +82,7 @@ class Track(QWidget):
             tint.setAlpha(155)
             painter.fillRect(QRectF(left, 0, right - left, 21), tint)
             if right - left > 54:
-                painter.setPen(QColor("#1d1830"))
+                painter.setPen(ink if dark else QColor("#1d1830"))
                 painter.drawText(QRectF(left + 5, 0, right - left - 5, 21),
                                  Qt.AlignmentFlag.AlignVCenter, label.title())
 
@@ -92,6 +100,12 @@ class Track(QWidget):
         ]
         if downbeats:
             painter.drawLines(downbeats)
+
+        if self.selection:
+            left, right = x(self.selection[0]), x(self.selection[1])
+            painter.setPen(QPen(QColor("#ffcce6" if dark else "#b42965"), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(left + 1, 1, max(2, right - left - 2), height - 21))
 
         peaks = self.data.peaks
         if peaks is not None and len(peaks):
@@ -128,11 +142,13 @@ class Track(QWidget):
 
 class Timeline(QWidget):
     seek = Signal(int)
+    section = Signal(int)
 
     def __init__(self):
         super().__init__()
         self.track = Track()
         self.track.seek.connect(self.seek)
+        self.track.section.connect(self.section)
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(1, 24)
         self.zoom.setFixedWidth(130)
@@ -158,6 +174,7 @@ class Timeline(QWidget):
         if reset:
             self.track.position = 0
             self.track.loop = None
+            self.track.selection = None
             self.scroll.setValue(0)
             self.zoom.setValue(1)
         self.track.update()
@@ -168,6 +185,10 @@ class Timeline(QWidget):
 
     def set_loop(self, loop):
         self.track.loop = loop
+        self.track.update()
+
+    def set_selection(self, selection):
+        self.track.selection = selection
         self.track.update()
 
     def set_zoom(self, value):

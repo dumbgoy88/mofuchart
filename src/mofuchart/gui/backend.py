@@ -5,7 +5,7 @@ import json
 import math
 import re
 import tempfile
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -15,20 +15,34 @@ from ..analysis import analyze, cache_entries
 from ..audio import decode, ffmpeg
 from ..cli import AUDIO_EXTENSIONS
 from ..difficulty import DIFFICULTIES
-from ..export.heartbeat import NOTE_LAYERS, Metadata, export_song, write_json
+from ..evaluate import evaluate_folder
+from ..export import megamix, ppd
+from ..export.heartbeat import Metadata, chart_data, export_song, write_json
+from ..export.ph_reader import require_local_output
 from ..generate import generate_chart
+from ..generate.selection import select_arrangement
 from ..install import MANIFEST, data_directory, install, uninstall
 from ..profiles import KNOBS, PROFILES
 from ..report import write_report
 from ..steam import detect_installs
-from ..validate import VECTOR, local_file, read_object, validate
+from ..validate import Validation, inspect_chart, local_file, read_object, validate
+from .chart import Chart, Note, chart_summary, read_note
 
 
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v"}
+STYLES = ("auto", *PROFILES)
 PROFILE_WEIGHTS = {
     name: {knob: getattr(profile, knob) for knob in KNOBS} for name, profile in PROFILES.items()
 }
+# The auto sliders start from balanced; only the ones you move override candidates.
+STYLE_WEIGHTS = {"auto": PROFILE_WEIGHTS["balanced"], **PROFILE_WEIGHTS}
+FORMATS = {
+    "heartbeat": "Project Heartbeat · Verified",
+    "megamix": "Mega Mix+ · Experimental",
+    "ppd": "PPD · Experimental",
+}
 DIFFICULTY_NAMES = tuple(DIFFICULTIES)
+SIDECAR = "mofuchart-studio.json"  # Studio state; the games never read it.
 
 
 class Cancelled(Exception):
@@ -43,11 +57,18 @@ class Options:
     creator: str = "MofuChart"
     vocals: tuple[str, ...] = ()
     difficulties: tuple[str, ...] = DIFFICULTY_NAMES
-    style: str = "balanced"
+    style: str = "auto"
     weights: dict[str, float] = field(default_factory=dict)
     seed: int = 0
     bpm: float | None = None
     offset_ms: float | None = None
+    format: str = "heartbeat"
+
+
+def overrides(style: str, weights: dict[str, float]) -> dict[str, float]:
+    """Keep only weights that differ from the style, as the CLI does with flags."""
+    base = STYLE_WEIGHTS[style]
+    return {knob: value for knob, value in weights.items() if knob in base and abs(value - base[knob]) > 0.004}
 
 
 @dataclass
@@ -120,26 +141,52 @@ def inspect_audio(path, bpm, offset, progress, check, previous=None) -> Media:
 class Generation:
     folder: Path
     timeline: TimelineData
+    style: str
+    converted: Path | None = None
+    warnings: tuple[str, ...] = ()
+
+
+def convert_package(source: Path, output: Path, format_name: str):
+    """Write one EXPERIMENTAL package from a Project Heartbeat folder."""
+    require_local_output(output)
+    if format_name == "megamix":
+        return megamix.export_song(source, output)
+    if format_name == "ppd":
+        return ppd.export_song(source, output)
+    raise ValueError(f"Unknown export format {format_name}")
+
+
+def convert_export(folder: Path, format_name: str):
+    """Convert an open export into a fresh subfolder, never replacing one."""
+    number = 1
+    while True:
+        output = folder / (format_name if number == 1 else f"{format_name}-{number}")
+        if not output.exists() and not output.is_symlink():
+            return convert_package(folder, output, format_name)
+        number += 1
 
 
 def generate(path: Path, output: Path, options: Options, progress, check, peaks=None) -> Generation:
     """Publish a completed, validated export with the same pipeline as the CLI."""
     if not options.title.strip() or not options.difficulties:
         raise ValueError("Enter a song title and select at least one difficulty.")
+    if options.format not in FORMATS:
+        raise ValueError(f"Unknown export format {options.format}")
+    require_local_output(output)
     progress(0, "Analyzing audio and tempo…", "thinking")
     check()
     analysis = analyze(path, bpm=options.bpm, offset_ms=options.offset_ms, separation="auto")
     check()
-    profile = replace(PROFILES[options.style], **options.weights)
     if peaks is None:
         peaks = waveform(path)
         check()
     data = timeline(analysis, peaks)
-    charts = {}
-    for index, name in enumerate(options.difficulties):
-        progress(15 + 60 * index // len(options.difficulties), f"Charting {name.title()}…", "working")
-        charts[name] = generate_chart(analysis, name, profile, options.seed)
-        check()
+    comparing = options.style == "auto" and "extreme" in options.difficulties and analysis.duration >= 24
+    progress(15, "Comparing Extreme arrangements across styles…" if comparing else "Charting difficulties…", "working")
+    charts, style, comparison, alternatives = select_arrangement(
+        analysis, list(options.difficulties), options.seed, overrides(options.style, options.weights), options.style,
+    )
+    check()
     stem = re.sub(r"[^\w-]+", "-", options.title, flags=re.UNICODE).strip("-_")[:48] or "song"
     stem = f"{stem}-{analysis.audio_hash[:8]}"
     output.mkdir(parents=True, exist_ok=True)
@@ -152,112 +199,81 @@ def generate(path: Path, output: Path, options: Options, progress, check, peaks=
         song["creator"] = options.creator or "MofuChart"
         write_json(stage / "song.json", song)
         check()
-        progress(92, "Validating the export…", "working")
+        progress(88, "Validating the export…", "working")
         validation = validate(stage)
-        write_report(stage, analysis, charts, song, validation, options.style, options.seed)
+        if alternatives:
+            (stage / "candidates").mkdir()
+            for name, events in alternatives.items():
+                write_json(stage / comparison[name]["file"], chart_data(events))
+        write_report(stage, analysis, charts, song, validation, style, options.seed, candidates=comparison)
         if not validation.valid:
             raise ValueError("Export validation failed\n" + "\n".join(validation.errors))
+        write_json(stage / SIDECAR, {
+            "version": 1, "source": str(path.resolve()), "options": asdict(options), "charts": {},
+        })
         check()
+        converted = None
+        if options.format != "heartbeat":
+            progress(93, f"Writing EXPERIMENTAL {options.format} package…", "working")
+            converted = convert_package(stage, stage / options.format, options.format)
+            check()
         number = 1
         while True:
             folder = output / (stem if number == 1 else f"{stem}-{number}")
             if not folder.exists() and not folder.is_symlink():
                 try:
                     stage.rename(folder)
-                    return Generation(folder, data)
+                    return Generation(
+                        folder, data, style,
+                        folder / converted.path.relative_to(stage) if converted else None,
+                        converted.warnings if converted else (),
+                    )
                 except OSError:
                     if not folder.is_dir():
                         raise
             number += 1
 
 
-@dataclass(eq=False)
-class Note:
-    raw: dict
-    layer: dict
-    x: float
-    y: float
-
-    @property
-    def time(self) -> int:
-        return self.raw["time"]
-
-    @property
-    def button(self) -> int:
-        return self.raw.get("note_type", 3)
+def read_optional(folder: Path, name: str) -> dict:
+    try:
+        return read_object(local_file(folder, name))
+    except (OSError, ValueError):
+        return {}
 
 
-class Chart:
-    """Editable chart draft, with note identity kept stable across timeline edits."""
+def replace_files(folder: Path, contents: dict[str, bytes]):
+    """Swap several files together, keeping a ``.bak`` of each previous version."""
+    originals = {name: (folder / name).read_bytes() for name in contents if (folder / name).is_file()}
+    with tempfile.TemporaryDirectory(prefix=".mofuchart-edit-", dir=folder) as scratch:
+        stage = Path(scratch)
+        for name, data in contents.items():
+            (stage / name).write_bytes(data)
+        for name, data in originals.items():
+            if name != SIDECAR:
+                backup = stage / (name + ".bak")
+                backup.write_bytes(data)
+                backup.replace(folder / backup.name)
+        replaced = []
+        try:
+            for name in contents:
+                (stage / name).replace(folder / name)
+                replaced.append(name)
+        except OSError:
+            for name in reversed(replaced):
+                if name in originals:
+                    restore = stage / name
+                    restore.write_bytes(originals[name])
+                    restore.replace(folder / name)
+                else:
+                    (folder / name).unlink(missing_ok=True)
+            raise
 
-    def __init__(self, path: Path):
-        self.path = path
-        self.original = path.read_bytes()
-        self.data = json.loads(self.original.decode("utf-8-sig"))
-        if self.data.get("format_version") != 2:
-            raise ValueError(f"{path.name} must use Project Heartbeat chart format 2")
-        self.notes = []
-        self.dirty = False
-        for layer in self.data.get("layers", []):
-            for raw in layer["timing_points"]:
-                if raw.get("type") not in ("Note", "DoubleNote", "SustainNote"):
-                    continue
-                position = VECTOR.fullmatch(raw.get("position", "Vector2(960, 540)"))
-                if position and type(raw.get("time")) is int:
-                    self.notes.append(Note(raw, layer, *map(float, position.groups())))
-        self.sort_notes()
 
-    def sort_notes(self):
-        self.notes.sort(key=lambda note: note.time)
-        self.times = [note.time for note in self.notes]
-
-    def move(self, note: Note, x: float, y: float):
-        x, y = round(min(1920, max(0, x))), round(min(1080, max(0, y)))
-        if (note.x, note.y) != (x, y):
-            note.x, note.y = x, y
-            note.raw.update(position=f"Vector2({x}, {y})", pos_modified=True)
-            self.dirty = True
-
-    def add(self, button: int, time: int, x: float, y: float) -> Note:
-        if any(note.time == time and note.button == button for note in self.notes):
-            raise ValueError("That button already has a note at this time.")
-        name = NOTE_LAYERS[button]
-        layer = next((layer for layer in self.data["layers"] if layer["name"] == name), None)
-        if layer is None:
-            layer = {"name": name, "timing_points": []}
-            self.data["layers"].append(layer)
-        raw = {
-            "type": "Note", "time": time, "note_type": button, "entry_angle": 0,
-            "oscillation_amplitude": 280.0, "oscillation_frequency": 2,
-            "position": f"Vector2({round(x)}, {round(y)})", "pos_modified": True,
-        }
-        note = Note(raw, layer, round(x), round(y))
-        layer["timing_points"].append(raw)
-        self.notes.append(note)
-        self.sort_notes()
-        self.dirty = True
-        return note
-
-    def delete(self, note: Note):
-        note.layer["timing_points"].remove(note.raw)
-        self.notes.remove(note)
-        self.sort_notes()
-        self.dirty = True
-
-    def retime(self, note: Note, time: int, duration: int):
-        if time == note.time:
-            return
-        end = note.raw.get("end_time")
-        new_end = None if end is None else end + time - note.time
-        if not 0 <= time < duration or (new_end is not None and new_end >= duration):
-            raise ValueError("The note would extend past the audio.")
-        if any(other is not note and other.time == time and other.button == note.button for other in self.notes):
-            raise ValueError("That button already has a note at this time.")
-        note.raw["time"] = time
-        if new_end is not None:
-            note.raw["end_time"] = new_end
-        self.sort_notes()
-        self.dirty = True
+def encode_json(data) -> bytes:
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "data.json"
+        write_json(path, data)
+        return path.read_bytes()
 
 
 class Export:
@@ -267,8 +283,10 @@ class Export:
         self.song = read_object(self.song_path)
         self.audio = local_file(folder, self.song["audio"])
         self.duration = math.ceil(sf.info(self.audio).duration * 1000)
+        self.sidecar = read_optional(folder, SIDECAR)
+        edits = self.sidecar.get("charts", {})
         self.charts = {
-            name: Chart(local_file(folder, details["file"]))
+            name: Chart(local_file(folder, details["file"]), edits.get(name))
             for name, details in self.song["charts"].items()
         }
         if not self.charts:
@@ -278,6 +296,20 @@ class Export:
             self.cover = local_file(folder, self.song["preview_image"]).read_bytes()
         else:
             self.cover = b""
+
+    @property
+    def report(self) -> dict:
+        return read_optional(self.folder, "quality.json")
+
+    @property
+    def sections(self) -> list[tuple[float, float, str]]:
+        try:
+            return [
+                (part["start"] * 1000, part["end"] * 1000, part["label"])
+                for part in self.report.get("sections", [])
+            ]
+        except (KeyError, TypeError):
+            return []
 
     def grid(self, peaks=None) -> TimelineData:
         changes = self.song.get("timing_changes") or [
@@ -297,7 +329,7 @@ class Export:
                 beats.append(time)
                 if beat % meter == 0:
                     downbeats.append(time)
-        return TimelineData(self.duration, tuple(beats), tuple(downbeats), peaks=peaks)
+        return TimelineData(self.duration, tuple(beats), tuple(downbeats), self.sections, peaks=peaks)
 
     @property
     def dirty(self):
@@ -307,56 +339,139 @@ class Export:
         dirty = {name: chart for name, chart in self.charts.items() if chart.dirty}
         if not dirty:
             return
-        song_before = self.song_path.read_bytes()
-        song = json.loads(song_before.decode("utf-8-sig"))
+        song = read_object(self.song_path)
+        contents = {}
         for name, chart in dirty.items():
             if song["charts"][name]["file"] != chart.path.name or chart.path.read_bytes() != chart.original:
                 raise ValueError(f"{chart.path.name} changed on disk. Reopen the export before editing.")
-        with tempfile.TemporaryDirectory(prefix=".mofuchart-edit-", dir=self.folder) as scratch:
-            stage = Path(scratch)
-            for name, chart in dirty.items():
-                for layer in chart.data["layers"]:
-                    layer["timing_points"].sort(key=lambda point: point["time"])
-                file = stage / chart.path.name
-                write_json(file, chart.data)
-                usage = []
-                inputs = [note for note in chart.notes if note.button not in (6, 7)]
-                sustains = sum(note.raw["type"] == "SustainNote" for note in inputs)
-                for note in reversed(inputs):
-                    if note.raw["type"] in ("DoubleNote", "SustainNote") or note.button == 8:
-                        mode = 1
-                    elif note.raw.get("hold") or note.button in (4, 5):
-                        mode = 0
-                    else:
-                        continue
-                    if mode not in usage:
-                        usage.append(mode)
-                song["charts"][name].update(
-                    hash=hashlib.sha1(file.read_bytes()).hexdigest(), note_usage=usage,
-                    max_score=1000 * (len({note.time for note in inputs}) + sustains),
-                )
-            write_json(stage / "song.json", song)
-            originals = {chart.path: chart.original for chart in dirty.values()}
-            originals[self.song_path] = song_before
-            for path, original in originals.items():
-                backup = stage / (path.name + ".bak")
-                backup.write_bytes(original)
-                backup.replace(path.with_name(backup.name))
-            replaced = []
-            try:
-                for path in originals:
-                    (stage / path.name).replace(path)
-                    replaced.append(path)
-            except OSError:
-                for path in reversed(replaced):
-                    restore = stage / path.name
-                    restore.write_bytes(originals[path])
-                    restore.replace(path)
-                raise
-            for chart in dirty.values():
-                chart.original = chart.path.read_bytes()
-                chart.dirty = False
-            self.song = song
+            for layer in chart.data["layers"]:
+                layer["timing_points"].sort(key=lambda point: point["time"])
+            contents[chart.path.name] = encoded = encode_json(chart.data)
+            song["charts"][name].update(hash=hashlib.sha1(encoded).hexdigest(), **chart_summary(chart.notes))
+        contents["song.json"] = encode_json(song)
+        sidecar = {"version": 1, **self.sidecar}
+        sidecar["charts"] = {**sidecar.get("charts", {}), **{name: chart.edits() for name, chart in dirty.items()}}
+        contents[SIDECAR] = encode_json(sidecar)
+        replace_files(self.folder, contents)
+        for chart in dirty.values():
+            chart.original = chart.path.read_bytes()
+            chart.dirty = False
+        self.song, self.sidecar = song, sidecar
+
+    def current_scores(self) -> dict[str, float]:
+        """Re-score the saved files, which may differ from the generation report."""
+        try:
+            return {name: result["officialness"] for name, result in evaluate_folder(self.folder).items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+            return {}
+
+    @property
+    def extreme_style(self) -> str:
+        report = self.report
+        return report.get("extreme_style", report.get("style", ""))
+
+
+def apply_candidate(folder: Path, style: str):
+    """Make one compared Extreme arrangement the export's Extreme chart.
+
+    Only Extreme changes. The previous chart and song metadata stay as ``.bak``.
+    """
+    report = read_object(local_file(folder, "quality.json"))
+    candidates = report.get("extreme_candidates") or {}
+    if style not in candidates:
+        raise ValueError(f"This export has no {style} Extreme candidate.")
+    song = read_object(local_file(folder, "song.json"))
+    if "extreme" not in song.get("charts", {}):
+        raise ValueError("This export has no Extreme chart.")
+    candidate = candidates[style]
+    source = local_file(folder / "candidates", Path(candidate["file"]).name)
+    encoded = source.read_bytes()
+    chart = json.loads(encoded.decode("utf-8-sig"))
+    result = Validation()
+    inspect_chart(chart, sf.info(local_file(folder, song["audio"])).duration, "extreme", result)
+    if not result.valid:
+        raise ValueError("That candidate does not validate: " + "; ".join(result.errors[:3]))
+    notes = [
+        note for layer in chart["layers"] for raw in layer["timing_points"] if (note := read_note(raw, layer))
+    ]
+    entry = song["charts"]["extreme"]
+    target = local_file(folder, entry["file"])
+    entry.update(stars=candidate["stars"], hash=hashlib.sha1(encoded).hexdigest(), **chart_summary(notes))
+    previous = report.get("extreme_style", report.get("style"))
+    for name, data in candidates.items():
+        data["selected"] = name == style
+    report["extreme_style"] = style
+    report.setdefault("charts", {})["extreme"] = {
+        key: value for key, value in candidate.items() if key not in ("selection_score", "selected", "file")
+    }
+    contents = {
+        target.name: encoded, "song.json": encode_json(song), "quality.json": encode_json(report),
+    }
+    markdown = folder / "quality.md"
+    if markdown.is_file():
+        text = markdown.read_text(encoding="utf-8")
+        text = text.replace(f"| **{previous}** |", f"| {previous} |").replace(f"| {style} |", f"| **{style}** |")
+        text = re.sub(r"\nDefault Extreme changed to .*\n", "", text)
+        text += f"\nDefault Extreme changed to {style} in MofuChart Studio. Tables above describe generation.\n"
+        contents["quality.md"] = text.encode("utf-8")
+    sidecar = read_optional(folder, SIDECAR)
+    if sidecar:
+        sidecar.get("charts", {}).pop("extreme", None)
+        contents[SIDECAR] = encode_json(sidecar)
+    replace_files(folder, contents)
+
+
+def section_events(document: Export, name: str, source: Path, style: str, seed: int, weights, progress, check):
+    """Regenerate a whole chart from the original audio, ready to splice one section."""
+    report = document.report
+    options = document.sidecar.get("options", {})
+    if style not in PROFILES:
+        raise ValueError(f"Choose one of the chart styles to regenerate, not {style}.")
+    if not source.is_file():
+        raise ValueError("Load the original audio in Song studio to regenerate a section.")
+    progress(0, "Reading the original analysis…", "thinking")
+    separation = "demucs" if str(report.get("separation", "")).startswith("Demucs") else "hpss"
+    bpm, offset = options.get("bpm"), options.get("offset_ms")
+    analysis = analyze(source, bpm=bpm, offset_ms=offset, separation=separation)
+    check()
+    if separation == "demucs" and not analysis.separation.startswith("Demucs"):
+        raise ValueError("This export was charted from Demucs stems. Install the demucs extra to regenerate it.")
+    if report.get("audio_hash") not in (None, analysis.audio_hash):
+        raise ValueError("This audio is not the file the export was generated from.")
+    segments = report.get("tempo_segments") or []
+
+    def same_grid(result):
+        return not segments or (
+            len(result.timing.segments) == len(segments) and all(
+                abs(a.start - b["start"]) < 0.002 and abs(a.bpm - b["bpm"]) < 0.002
+                for a, b in zip(result.timing.segments, segments)
+            )
+        )
+
+    if not same_grid(analysis) and len(segments) == 1:
+        analysis = analyze(
+            source, bpm=segments[0]["bpm"], offset_ms=segments[0]["start"] * 1000, separation=separation,
+        )
+    if not same_grid(analysis):
+        raise ValueError("The tempo grid differs from this export. Generate the song again instead.")
+    progress(40, f"Recharting {name.title()}…", "working")
+    events = generate_chart(analysis, name, replace(PROFILES[style], **weights), seed)
+    check()
+    return events
+
+
+def regeneration_defaults(document: Export, name: str) -> tuple[str, int, dict[str, float]]:
+    """The style, seed, and weight overrides that produced a chart."""
+    report = document.report
+    options = document.sidecar.get("options", {})
+    style = document.extreme_style if name == "extreme" else report.get("style", "")
+    if style not in PROFILES:
+        style = "balanced"
+    requested = options.get("style", style)
+    weights = options.get("weights", {})
+    return style, report.get("seed", options.get("seed", 0)), (
+        overrides(requested, weights) if requested in STYLE_WEIGHTS else {}
+    )
 
 
 def clear_cache() -> int:

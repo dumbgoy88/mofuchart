@@ -7,15 +7,15 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QTabWidget, QTextBrowser,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QTableWidget, QTableWidgetItem, QTabWidget,
+    QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import backend
 from .preview import Preview
-from .style import Cover, Mascot, apply_theme
+from .style import Cover, Mascot, apply_theme, puppy_icon
 from .timeline import Timeline, timestamp
 from .worker import Job
 
@@ -26,6 +26,12 @@ WEIGHTS = {
     "density": "Density", "holds": "Holds", "slides": "Slides",
     "multi_notes": "Simultaneous inputs", "complexity": "Complexity",
 }
+CANCELLABLE = {"analysis", "generate", "open", "batch", "regenerate"}
+LOCKS_PREVIEW = {"open", "generate", "install", "uninstall", "regenerate", "convert"}
+CHART_COLUMNS = ("Difficulty", "Stars", "Onsets", "Avg NPS", "Holds", "Chords", "Slides (chains)",
+                 "Officialness", "After edits")
+CANDIDATE_COLUMNS = ("Extreme", "Style", "Pick score", "Officialness", "Stars", "Avg NPS", "Raw align",
+                     "Vocal align", "Vocal cover", "Overlaps t/p/c")
 
 
 def button(label, callback, primary=False):
@@ -60,6 +66,41 @@ def scrollable(widget):
     return scroll
 
 
+def table(columns, name):
+    control = QTableWidget(0, len(columns))
+    control.setHorizontalHeaderLabels(columns)
+    control.setAccessibleName(name)
+    control.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    control.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    control.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    control.setShowGrid(False)
+    control.setWordWrap(False)
+    control.setAlternatingRowColors(True)
+    control.verticalHeader().hide()
+    control.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    control.horizontalHeader().setSectionResizeMode(columns.index("Style") if "Style" in columns else 0,
+                                                    QHeaderView.ResizeMode.ResizeToContents)
+    control.horizontalHeader().setMinimumSectionSize(52)
+    return control
+
+
+def fill(control, rows):
+    control.setRowCount(len(rows))
+    for row, values in enumerate(rows):
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            control.setItem(row, column, item)
+    # Show every row; the page scrolls instead of the table.
+    control.resizeRowsToContents()
+    height = control.horizontalHeader().sizeHint().height() + sum(map(control.rowHeight, range(len(rows))))
+    control.setFixedHeight(height + 2 * control.frameWidth() + 4)
+
+
+def number(value, pattern="{:g}"):
+    return "—" if value is None else pattern.format(value)
+
+
 def list_item(title, data, details=""):
     item = QListWidgetItem(title)
     item.setData(FILE_ROLE, data)
@@ -80,6 +121,7 @@ class MainWindow(QMainWindow):
         self.output_source = None
         self.queue = []
         self.setWindowTitle("MofuChart Studio")
+        self.setWindowIcon(puppy_icon())
         self.resize(1160, 900)
         self.setMinimumSize(780, 640)
         self.setAcceptDrops(True)
@@ -119,6 +161,8 @@ class MainWindow(QMainWindow):
         self.preview = Preview()
         self.preview.message.connect(self.set_status)
         self.preview.saved.connect(self.edits_saved)
+        self.preview.regenerate.connect(self.regenerate_section)
+        self.preview.revert.connect(self.revert_edits)
         self.export_page = self.build_export()
         self.queue_page = self.build_queue()
         self.cache_page = self.build_cache()
@@ -183,7 +227,7 @@ class MainWindow(QMainWindow):
         for key, name, placeholder in (
             ("title", "Title", "Song title"), ("artist", "Artist", "Unknown artist"),
             ("composers", "Composer", "Separate names with ;"), ("creator", "Creator", "MofuChart"),
-            ("vocals", "Vocals", "Separate names with ;"),
+            ("vocals", "Vocalist", "Separate names with ;"),
         ):
             edit = QLineEdit(placeholderText=placeholder)
             edit.setAccessibleName(name)
@@ -196,13 +240,14 @@ class MainWindow(QMainWindow):
         chart, chart_layout = card("Chart settings")
         profiles = QHBoxLayout()
         self.profile = QComboBox()
-        self.profile.addItems(list(backend.PROFILE_WEIGHTS))
-        self.profile.setAccessibleName("Charting profile")
-        self.profile.currentTextChanged.connect(self.apply_profile)
+        for name in backend.STYLES:
+            self.profile.addItem("auto · compare and pick" if name == "auto" else name, name)
+        self.profile.setAccessibleName("Charting style")
+        self.profile.currentIndexChanged.connect(self.apply_profile)
         self.seed = QLineEdit("0")
         self.seed.setAccessibleName("Random seed")
         self.seed.setMaximumWidth(130)
-        profiles.addWidget(QLabel("Profile"))
+        profiles.addWidget(QLabel("Style"))
         profiles.addWidget(self.profile, 1)
         profiles.addWidget(QLabel("Seed"))
         profiles.addWidget(self.seed)
@@ -230,8 +275,11 @@ class MainWindow(QMainWindow):
             grid.addWidget(reading, row, 2)
             self.sliders[knob] = slider
         chart_layout.addLayout(grid)
+        self.style_hint = label("")
+        self.style_hint.setWordWrap(True)
+        chart_layout.addWidget(self.style_hint)
         chart_layout.addStretch()
-        self.apply_profile(self.profile.currentText())
+        self.apply_profile()
         columns.addWidget(media, 5)
         columns.addWidget(chart, 6)
         layout.addLayout(columns)
@@ -277,6 +325,13 @@ class MainWindow(QMainWindow):
         actions.addWidget(QLabel("Output"))
         actions.addWidget(self.output, 1)
         actions.addWidget(button("Browse…", self.browse_output))
+        self.format = QComboBox()
+        for key, name in backend.FORMATS.items():
+            self.format.addItem(name, key)
+        self.format.setAccessibleName("Generation export format")
+        self.format.setToolTip("Experimental packages are written inside the Project Heartbeat folder")
+        actions.addWidget(QLabel("Format"))
+        actions.addWidget(self.format)
         self.generate_button = button("Generate", self.generate, primary=True)
         self.generate_button.setEnabled(False)
         self.apply_timing.setEnabled(False)
@@ -293,7 +348,7 @@ class MainWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(1, 4, 1, 0)
-        export, export_layout = card("Project Heartbeat export")
+        export, export_layout = card("Export")
         row = QHBoxLayout()
         self.export_path = label("No export open")
         self.export_path.setWordWrap(True)
@@ -308,51 +363,84 @@ class MainWindow(QMainWindow):
         export_layout.addLayout(row)
         row = QHBoxLayout()
         row.addWidget(QLabel("Format"))
-        formats = QComboBox()
-        formats.addItems(["Project Heartbeat", "Mega Mix+ · coming soon", "PPD · coming soon"])
-        for index in range(1, formats.count()):
-            formats.model().item(index).setEnabled(False)
-        formats.setAccessibleName("Export format")
-        row.addWidget(formats)
+        self.convert_format = QComboBox()
+        for key, name in backend.FORMATS.items():
+            self.convert_format.addItem(name, key)
+        self.convert_format.setAccessibleName("Conversion format")
+        self.convert_format.currentIndexChanged.connect(self.update_convert)
+        row.addWidget(self.convert_format)
+        self.convert_button = button("Convert", self.convert_export)
+        row.addWidget(self.convert_button)
         row.addStretch()
         self.install_button = button("Install to Project Heartbeat", self.install_export, primary=True)
         self.install_button.setEnabled(False)
         row.addWidget(self.install_button)
         export_layout.addLayout(row)
+        self.format_hint = label("")
+        self.format_hint.setWordWrap(True)
+        export_layout.addWidget(self.format_hint)
         self.validation = QPlainTextEdit()
         self.validation.setReadOnly(True)
         self.validation.setPlaceholderText("Validation results appear here.")
-        self.validation.setMaximumHeight(103)
+        self.validation.setFixedHeight(66)
         export_layout.addWidget(self.validation)
         layout.addWidget(export)
 
-        columns = QHBoxLayout()
         report, report_layout = card("Generation quality report")
-        report_tabs = QTabWidget()
+        self.report_tabs = QTabWidget()
+        scores = QWidget()
+        scores_layout = QVBoxLayout(scores)
+        scores_layout.setContentsMargins(0, 8, 0, 0)
+        self.report_summary = label("Open or generate an export to see its scores.")
+        self.report_summary.setWordWrap(True)
+        scores_layout.addWidget(self.report_summary)
+        self.score_table = table(CHART_COLUMNS, "Difficulty scores")
+        scores_layout.addWidget(self.score_table)
+        scores_layout.addWidget(label("Extreme candidates", "heading"))
+        self.candidate_hint = label("")
+        self.candidate_hint.setWordWrap(True)
+        scores_layout.addWidget(self.candidate_hint)
+        self.candidate_table = table(CANDIDATE_COLUMNS, "Extreme candidate comparison")
+        self.candidate_table.itemSelectionChanged.connect(self.update_candidate_button)
+        scores_layout.addWidget(self.candidate_table)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.candidate_button = button("Use selected as Extreme", self.use_candidate)
+        self.candidate_button.setEnabled(False)
+        row.addWidget(self.candidate_button)
+        scores_layout.addLayout(row)
+        scores_layout.addStretch()
         self.report = QTextBrowser()
         self.report.setOpenLinks(False)
         self.report_json = QPlainTextEdit()
         self.report_json.setReadOnly(True)
-        report_tabs.addTab(self.report, "Summary")
-        report_tabs.addTab(self.report_json, "JSON")
-        report_layout.addWidget(report_tabs, 1)
-        columns.addWidget(report, 8)
+        self.report_tabs.addTab(scores, "Scores")
+        self.report_tabs.addTab(self.report, "Summary")
+        self.report_tabs.addTab(self.report_json, "JSON")
+        self.report_tabs.setMinimumHeight(520)
+        report_layout.addWidget(self.report_tabs, 1)
+        layout.addWidget(report, 1)
+
         library, library_layout = card("Installed songs")
         self.data_root = QLineEdit(self.settings.value("heartbeat", str(backend.data_directory()), type=str))
         self.data_root.setAccessibleName("Project Heartbeat data directory")
         self.data_root.editingFinished.connect(self.refresh_installed)
         directory = QHBoxLayout()
+        directory.addWidget(QLabel("Project Heartbeat data directory"))
         directory.addWidget(self.data_root, 1)
         directory.addWidget(button("Browse…", self.browse_library))
-        library_layout.addWidget(QLabel("Project Heartbeat data directory"))
         library_layout.addLayout(directory)
         self.installed = QListWidget()
         self.installed.setAccessibleName("Installed MofuChart songs")
-        library_layout.addWidget(self.installed, 1)
-        library_layout.addWidget(button("Uninstall selected", self.remove_installed))
-        library_layout.addWidget(button("Detect Steam install", self.detect_steam))
-        columns.addWidget(library, 3)
-        layout.addLayout(columns, 1)
+        self.installed.setFixedHeight(110)
+        library_layout.addWidget(self.installed)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(button("Detect Steam install", self.detect_steam))
+        row.addWidget(button("Uninstall selected", self.remove_installed))
+        library_layout.addLayout(row)
+        layout.addWidget(library)
+        self.update_convert()
         return scrollable(page)
 
     def build_queue(self):
@@ -408,16 +496,25 @@ class MainWindow(QMainWindow):
 
     def toggle_theme(self, dark):
         self.settings.setValue("dark", dark)
+        self.settings.sync()
         self.theme.setText("Light mode" if dark else "Dark mode")
-        apply_theme(self, dark)
+        apply_theme(dark)
+        self.mascot.dark = dark
+        self.mascot.update()
 
     def set_status(self, message):
         self.status.setText(message.splitlines()[0] if message else "")
         self.status.setToolTip(message)
 
-    def apply_profile(self, name):
-        for knob, value in backend.PROFILE_WEIGHTS[name].items():
+    def apply_profile(self, _index=None):
+        name = self.profile.currentData()
+        for knob, value in backend.STYLE_WEIGHTS[name].items():
             self.sliders[knob].setValue(round(value * 100))
+        self.style_hint.setText(
+            "Auto compares eight styles for Extreme on songs of 24 s or more. Only sliders you move override them."
+            if name == "auto" else
+            "Console charts use doubles and timed sustains." if name == "console" else ""
+        )
 
     def show_wave_position(self, position):
         self.waveform.set_position(position)
@@ -443,8 +540,8 @@ class MainWindow(QMainWindow):
             self.fields["title"].text().strip(), self.fields["artist"].text().strip() or "Unknown artist",
             split("composers"), self.fields["creator"].text().strip() or "MofuChart", split("vocals"),
             tuple(name for name, check in self.difficulties.items() if check.isChecked()),
-            self.profile.currentText(), {key: slider.value() / 100 for key, slider in self.sliders.items()},
-            seed, bpm, offset,
+            self.profile.currentData(), {key: slider.value() / 100 for key, slider in self.sliders.items()},
+            seed, bpm, offset, self.format.currentData(),
         )
 
     def restore_options(self, options):
@@ -453,7 +550,9 @@ class MainWindow(QMainWindow):
             self.fields[field].setText(value if isinstance(value, str) else "; ".join(value))
         for name, control in self.difficulties.items():
             control.setChecked(name in options["difficulties"])
-        self.profile.setCurrentText(options["style"])
+        self.profile.setCurrentIndex(max(0, self.profile.findData(options["style"])))
+        self.apply_profile()
+        self.format.setCurrentIndex(max(0, self.format.findData(options.get("format", "heartbeat"))))
         for key, value in options["weights"].items():
             if key in self.sliders:
                 self.sliders[key].setValue(round(value * 100))
@@ -600,7 +699,12 @@ class MainWindow(QMainWindow):
                 self.set_status(f"Export saved · Preview failed to open · {exc}")
             else:
                 self.tabs.setCurrentIndex(1)
-                self.set_status(f"Export ready · {result.folder.name}")
+                message = f"Export ready · {result.folder.name} · style {result.style}"
+                if result.converted:
+                    message += f" · EXPERIMENTAL package in {result.converted.relative_to(result.folder)}"
+                self.set_status(message)
+                if result.warnings:
+                    self.validation.appendPlainText("\n".join(f"Conversion · {item}" for item in result.warnings))
             self.mascot.set_state("happy")
 
         def work(progress, check):
@@ -622,33 +726,40 @@ class MainWindow(QMainWindow):
         def work(progress, check):
             progress(0, "Opening export and reading its waveform…", "thinking")
             document = backend.Export(path)
-            source = Path(history["source"]) if history else document.audio
+            record = history or document.sidecar
+            source = Path(record["source"]) if record.get("source") else document.audio
+            if not source.is_file():
+                source = document.audio
             video = Path(history["video"]) if history and history.get("video") else document.video
             if video and not video.is_file():
                 video = document.video
             media = None
-            if history and source.is_file():
-                options = history["options"]
+            if record.get("options") and source != document.audio:
+                options = record["options"]
                 try:
                     media = backend.inspect_audio(source, options.get("bpm"), options.get("offset_ms"), progress, check)
                 except (OSError, ValueError, RuntimeError):
                     pass
             peaks = media.timeline.peaks if media else backend.waveform(document.audio)
-            return document, media.timeline if media else document.grid(peaks), media, source, video
+            data = document.grid(peaks)
+            if media:
+                data = replace(media.timeline, sections=document.sections or media.timeline.sections)
+            return document, data, media, source, video
 
         def done(result):
             document, data, media, source, video = result
-            self.select_audio(source if source.is_file() else document.audio)
+            self.select_audio(source)
             if history:
                 self.output.setText(str(path.parent))
                 self.restore_options(history["options"])
             else:
                 song = document.song
-                self.restore_options(asdict(backend.Options(
+                defaults = asdict(backend.Options(
                     song["title"], song.get("artist", ""), tuple(song.get("composers", [])),
                     song.get("creator", "MofuChart"), tuple(song.get("vocals", [])),
                     tuple(document.charts),
-                )))
+                ))
+                self.restore_options({**defaults, **document.sidecar.get("options", {})})
             self.set_video(video, apply_to_preview=False)
             if media:
                 self.set_media(media)
@@ -669,12 +780,62 @@ class MainWindow(QMainWindow):
         self.preview.open(document, data, video)
         self.export_path.setText(str(document.folder))
         self.reveal.setEnabled(True)
+        self.install_button.setEnabled(self.job is None)
+        self.validate_button.setEnabled(self.job is None)
+        self.update_convert()
         self.read_report()
         self.show_validation(backend.check_export(document.folder))
 
-    def reveal_export(self):
-        if self.document:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.document.folder.resolve())))
+    def reload_document(self, difficulty=None):
+        """Read the saved charts again, staying on the same difficulty and time."""
+        preview = self.preview
+        difficulty = difficulty or preview.difficulty_name
+        position, data, section = preview.position, preview.data, preview.section.currentIndex()
+        document = backend.Export(self.document.folder)
+        video = self.video_path if self.output_source == self.audio_path else None
+        self.open_document(document, data, video or document.video, self.output_source)
+        preview.difficulty.setCurrentIndex(max(0, preview.difficulty.findData(difficulty)))
+        preview.section.setCurrentIndex(section)
+        preview.seek(position)
+
+    def revert_edits(self):
+        if not self.job and self.document:
+            try:
+                self.reload_document()
+            except (OSError, ValueError, KeyError) as exc:
+                self.set_status(str(exc))
+            else:
+                self.set_status("Unsaved edits discarded.")
+
+    def regenerate_section(self, request):
+        if self.job or not self.document:
+            return
+        document = self.document
+        recorded = document.sidecar.get("source")
+        source = Path(recorded) if recorded and Path(recorded).is_file() else self.audio_path
+        if source is None or source == document.audio:
+            self.set_status("Load the original audio in Song studio to regenerate a section.")
+            self.mascot.set_state("sad")
+            return
+        section = self.preview.section.currentText()
+
+        def work(progress, check):
+            return backend.section_events(
+                document, request["name"], source, request["style"], request["seed"], request["weights"],
+                progress, check,
+            )
+
+        def done(events):
+            if self.document is not document:
+                return
+            result = self.preview.apply_section(request, events)
+            self.set_status(
+                f"{request['name'].title()} · {section} · {result.removed} notes replaced by {result.added} · "
+                f"{result.kept} of your edits kept · {result.skipped} skipped to fit · Save edits or Revert."
+            )
+            self.mascot.set_state("happy")
+
+        self.start_job("regenerate", work, done)
 
     def read_report(self):
         for name, set_text in (("quality.md", self.report.setMarkdown), ("quality.json", self.report_json.setPlainText)):
@@ -684,6 +845,126 @@ class MainWindow(QMainWindow):
             except (OSError, UnicodeError):
                 contents = f"{name} is unavailable for this export."
             set_text(contents)
+        try:
+            self.show_scores(self.document.report)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            self.report_summary.setText(f"quality.json could not be read as scores · {exc}")
+            fill(self.score_table, [])
+            fill(self.candidate_table, [])
+            self.update_candidate_button()
+
+    def show_scores(self, report):
+        document = self.document
+        edited = {
+            name for name, edits in document.sidecar.get("charts", {}).items()
+            if edits.get("locked") or edits.get("deleted")
+        }
+        now = document.current_scores() if edited else {}
+        rows = []
+        for name, song in document.song["charts"].items():
+            chart = report.get("charts", {}).get(name, {})
+            rows.append((
+                name.title(), number(song.get("stars")), number(chart.get("hit_times")),
+                number(chart.get("average_nps"), "{:.2f}"), number(chart.get("holds")), number(chart.get("chords")),
+                f"{chart.get('slides', '—')} ({chart.get('chains', '—')})",
+                number(chart.get("evaluation", {}).get("officialness"), "{:.1f}"),
+                number(now.get(name), "{:.1f}") if name in edited else "—",
+            ))
+        fill(self.score_table, rows)
+        self.score_table.setColumnHidden(len(CHART_COLUMNS) - 1, not edited)
+        self.report_summary.setText(
+            f"Style {report.get('style', '—')} · seed {report.get('seed', '—')} · "
+            f"{number(report.get('bpm'))} BPM · {report.get('separation', '—')}. "
+            "Officialness is the distance to Mega Mix+ chart statistics on a 0–100 scale, not a game score."
+            if report else "This export has no quality.json report."
+        )
+        candidates = report.get("extreme_candidates") or {}
+        current = document.extreme_style
+        ranked = sorted(candidates.items(), key=lambda item: -item[1]["selection_score"])
+        fill(self.candidate_table, [
+            (
+                "★ default" if style == current else "", style, number(data.get("selection_score"), "{:.1f}"),
+                number(data.get("evaluation", {}).get("officialness"), "{:.1f}"), number(data.get("stars")),
+                number(data.get("average_nps"), "{:.2f}"), number(data.get("raw_onset_alignment"), "{:.0%}"),
+                number(data.get("vocal_alignment"), "{:.0%}"), number(data.get("vocal_coverage"), "{:.0%}"),
+                "/".join(str(data.get("evaluation", {}).get("playability", {}).get(key, 0)) for key in
+                         ("target_overlaps", "approach_conflicts", "chain_target_overlaps")),
+            )
+            for style, data in ranked
+        ])
+        self.candidate_table.setVisible(bool(ranked))
+        self.candidate_button.setVisible(bool(ranked))
+        self.candidate_hint.setText(
+            "Choosing a candidate replaces the Extreme chart only. The previous chart is kept as a .bak file."
+            if ranked else
+            "No comparison. Generate with style auto and Extreme selected on a song of 24 s or more."
+        )
+        self.update_candidate_button()
+
+    def selected_candidate(self):
+        rows = self.candidate_table.selectionModel().selectedRows()
+        return self.candidate_table.item(rows[0].row(), 1).text() if rows else None
+
+    def update_candidate_button(self):
+        style = self.selected_candidate()
+        self.candidate_button.setEnabled(bool(
+            not self.job and self.document and style and style != self.document.extreme_style
+        ))
+
+    def use_candidate(self):
+        style = self.selected_candidate()
+        if self.job or not self.document or not style:
+            return
+        if self.document.dirty:
+            self.set_status("Save or revert your chart edits before changing the Extreme chart.")
+            return
+        chart = self.document.charts.get("extreme")
+        if chart and any(chart.edits().values()) and QMessageBox.question(
+            self, "Replace your edited Extreme chart?",
+            "Your saved Extreme edits will be replaced. The current chart is kept as extreme.json.bak.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            backend.apply_candidate(self.document.folder, style)
+            self.reload_document("extreme")
+        except (OSError, ValueError, KeyError) as exc:
+            self.set_status(str(exc))
+            self.mascot.set_state("sad")
+        else:
+            self.set_status(f"Extreme is now the {style} candidate · Convert again to refresh other packages.")
+            self.mascot.set_state("happy")
+
+    def reveal_export(self):
+        if self.document:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.document.folder.resolve())))
+
+    def update_convert(self, _index=None):
+        key = self.convert_format.currentData()
+        self.convert_button.setEnabled(bool(key != "heartbeat" and self.document and not self.job))
+        self.format_hint.setText({
+            "heartbeat": "Every export folder is a Project Heartbeat song, the verified format. Install copies it.",
+            "megamix": "EXPERIMENTAL · Game loading is unverified. Install the package with the CLI.",
+            "ppd": "EXPERIMENTAL · Game loading is unverified. Copy the score folders into PPD's songs directory.",
+        }[key])
+
+    def convert_export(self):
+        key = self.convert_format.currentData()
+        if self.job or not self.document or key == "heartbeat":
+            return
+        if self.document.dirty:
+            self.set_status("Save your edits before converting this export.")
+            return
+        folder = self.document.folder
+
+        def done(result):
+            lines = [f"EXPERIMENTAL package · {result.path}"]
+            lines.extend(f"Warning · {warning}" for warning in result.warnings)
+            self.validation.setPlainText("\n".join(lines))
+            self.set_status(f"EXPERIMENTAL package written to {result.path}")
+            self.mascot.set_state("happy")
+
+        self.start_job("convert", lambda _progress, _check: backend.convert_export(folder, key), done)
 
     def show_validation(self, result):
         lines = ["Valid Project Heartbeat export." if result.valid else "Validation failed."]
@@ -698,6 +979,7 @@ class MainWindow(QMainWindow):
 
     def edits_saved(self):
         self.set_status("Chart edits saved · Previous chart and song JSON kept as .bak files.")
+        self.read_report()
         self.show_validation(backend.check_export(self.document.folder))
 
     def browse_library(self):
@@ -909,7 +1191,7 @@ class MainWindow(QMainWindow):
         self.set_controls_busy(True)
         self.progress.setRange(0, 0)
         self.progress.show()
-        self.cancel.setVisible(operation in {"analysis", "generate", "open", "batch"})
+        self.cancel.setVisible(operation in CANCELLABLE)
         self.cancel.setEnabled(True)
         self.cancel.setText("Cancel job")
         self.set_status("Starting…")
@@ -924,7 +1206,9 @@ class MainWindow(QMainWindow):
         self.cache_clear.setEnabled(not busy)
         self.install_button.setEnabled(not busy and self.document is not None)
         self.validate_button.setEnabled(not busy and self.document is not None)
-        self.preview.setEnabled(not busy or self.operation not in {"open", "generate", "install", "uninstall"})
+        self.preview.setEnabled(not busy or self.operation not in LOCKS_PREVIEW)
+        self.update_convert()
+        self.update_candidate_button()
 
     def cancel_job(self):
         if self.job:
@@ -981,7 +1265,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.job:
             self.closing = True
-            if self.operation in {"analysis", "generate", "open", "batch"}:
+            if self.operation in CANCELLABLE:
                 self.cancel_job()
             event.ignore()
         elif self.confirm_discard():
