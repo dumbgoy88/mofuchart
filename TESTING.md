@@ -7,6 +7,8 @@ uv run --locked pytest -q
 
 The tests create local synthetic WAVs with click trains, a 120-to-150 BPM transition, syncopation, a two-pitch sine melody, and silence. They check BPM within 1 BPM and beat placement within 20 ms on the click fixtures. The suite also exercises analysis caching and overrides, deterministic generation, difficulty ordering, native export and schema checks, validation failures, installation and safe uninstall in a temporary directory, and Steam VDF parsing.
 
+`tests/test_motifs_and_grids.py` builds `Analysis` objects directly from synthetic attack lists at 120 BPM, so chart-engine rules can be checked without decoding audio. It verifies that each beat uses one grid (16ths or triplets, never both), that straight music gets no triplets below Extreme, and that a repeated chorus keeps its rhythm (Jaccard ≥ 0.9), at least 70% of its face relations, and its geometry, mirrored or rotated in some seeds and not in every one. It also checks that slides never share a timestamp with a face, never sit in a sung run, and that no face hit falls inside a slide chain. The evaluator's new flags (face during chain, sixteenth alternation below Extreme), ghost-note and stem-error metrics, and the listen grid are covered as well.
+
 The acceptance run uses the local recording of 無重力で（ね！） by 惑世いと. To reproduce it on the development machine with the optional CPU backend installed, run:
 
 ```sh
@@ -14,8 +16,13 @@ uv sync --locked --extra demucs
 uv run --locked --extra demucs mofuchart generate \
   '/home/dumbgoy/無重力で（ね！）- 惑世いと (Music Video) [UmSQgsqDb5g].opus' \
   --title '無重力で（ね！）' --artist '惑世いと' --composer '可ラッカ' \
-  --separation demucs --difficulty all --style balanced --seed 0 --out output --force
+  --separation demucs --difficulty all --seed 0 --out output --force
 uv run --locked --extra demucs mofuchart validate 'output/無重力で-ね-4dc27fc8'
+uv run --locked mofuchart evaluate 'output/無重力で-ね-4dc27fc8'
+uv run --locked mofuchart export 'output/無重力で-ね-4dc27fc8' --format megamix --out 'output/無重力で-ね-4dc27fc8/megamix'
+uv run --locked mofuchart export 'output/無重力で-ね-4dc27fc8' --format ppd --out 'output/無重力で-ね-4dc27fc8/ppd'
 ```
+
+Without `--style`, generation compares eight profiles on the Extreme candidate and keeps the best ladder. Review `quality.md` for stem error, ghost notes, repeat measures and playability flags. Read `listen/<difficulty>.txt` as a listening proxy: each bar shows the chart on a 16th-slot lane above voice activity and raw vocal and drum attacks, then each note's position, motivating stem and pitch. Dense passages should sit on clusters of vocal attacks and rests on vocal gaps.
 
 The acceptance folder stays in `output/`. The game format checks use the public serializer and real Workshop files. A headless attempt with the installed Steam build stopped at Steamworks initialization before it could load the chart. Live editor and gameplay verification remain open.
