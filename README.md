@@ -14,6 +14,41 @@ uv sync
 
 For optional vocal, drum, bass, and other stems, run `uv sync --extra demucs`. The extra uses CPU PyTorch wheels on Linux. Demucs downloads its model on first use. The default `--separation auto` uses Demucs when installed and HPSS otherwise. Use `--separation hpss` to select the lightweight backend explicitly.
 
+## Desktop studio (GUI)
+
+```sh
+uv sync --locked --extra gui
+uv run --extra gui mofuchart-gui
+```
+
+Add `--extra demucs` to both commands to keep stem separation. The studio always uses Demucs when it is installed. Mofu, the pixel puppy in the corner, shows whether it is idle, thinking, working, happy, or stuck. Dark mode is remembered between runs.
+
+| Song studio (light) | Song studio (dark) |
+| --- | --- |
+| ![Song studio in light mode](docs/screenshots/studio-light.png) | ![Song studio in dark mode](docs/screenshots/studio-dark.png) |
+| **Preview** | **Export & report** |
+| ![Chart preview with holds and a slide chain](docs/screenshots/preview-dark.png) | ![Scores and Extreme candidate comparison](docs/screenshots/export-report.png) |
+
+The screenshots use a synthesized test song.
+
+**Song studio.** Drop in audio, fill in the title, artist, composer, creator, and vocalist (separate several names with `;`), and adjust the style and weights. `auto` compares eight styles for Extreme on songs of 24 seconds or more; only the sliders you move override them. `console` uses doubles and timed sustains. The format selector writes a Project Heartbeat song, optionally with an **Experimental** Mega Mix+ or PPD package inside it.
+
+**Preview and editing.** The playfield shows approach paths, a clock-style judgement ring on each target, hold trails, slides, and slide chains.
+
+- Space plays or pauses. Set A and B to loop a range.
+- Drag a target to move it. A slide head carries its chain.
+- Click empty space, then press W, A, S, D (△ □ × ○) or ← / → (slides) to add a note on the edit grid.
+- `[` and `]` move the selected note along the grid. Delete removes it.
+- **Save edits** writes the chart and keeps the previous files as `.bak`. **Revert** discards unsaved changes.
+
+**Playtest** judges your key presses while the song plays: W A S D or I J K L for the four buttons, arrows for slides (hold the arrow through a chain). The windows are COOL ±30 ms, FINE ±70, SAFE ±100, SAD ±130, otherwise MISS. This is practice feedback from the studio and has not been checked against a game's judge.
+
+**Regenerate a section.** Pick a section from the list or click its band on the timeline, choose a style, seed, and density, and press **Regenerate section**. Only that time range changes. Notes you added, moved, retimed, or deleted are marked and kept; clear **Keep my edits** to replace them too. New notes that would collide with kept ones are left out, and the status line says how many. This needs the original audio file. For a CLI export, load that audio in Song studio first; weight flags passed to the CLI are not recorded, so the section uses the style's own weights.
+
+**Export & report.** This tab shows the officialness score for each difficulty and the Extreme candidate comparison from `quality.json`. **Use selected as Extreme** replaces the Extreme chart only; the other difficulties stay as generated. You can also validate, convert to the experimental formats, and install to Project Heartbeat. Project Heartbeat is the verified format. Installing a Mega Mix+ mod is done from the CLI.
+
+The studio keeps its edit marks and generation settings, including the path of your source audio, in `mofuchart-studio.json` inside the export folder. Install and format conversion leave that file out. Remove it before sharing a folder by hand.
+
 ## CLI
 
 ```sh
