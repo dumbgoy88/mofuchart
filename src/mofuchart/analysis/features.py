@@ -7,7 +7,7 @@ from scipy.signal import find_peaks
 
 from mofuchart.audio import SAMPLE_RATE
 
-from .models import Onset, Section, TimingMap
+from .models import Onset
 
 HOP = 128
 STEP = HOP / SAMPLE_RATE
@@ -76,7 +76,7 @@ def onset_evidence(dft, harmonic, percussive, samples, stems):
     return sorted(onsets, key=lambda onset: onset.time), pulse, bass, np.unique(refined), stem_attacks
 
 
-def melody_features(harmonic_dft, dft, count):
+def melody_features(harmonic_dft, dft, count, *, separated=False):
     signal = librosa.istft(harmonic_dft, hop_length=HOP)
     low_rate = SAMPLE_RATE // 2
     downsampled = librosa.resample(signal, orig_sr=SAMPLE_RATE, target_sr=low_rate)
@@ -95,6 +95,14 @@ def melody_features(harmonic_dft, dft, count):
     share = np.sqrt(vocal_energy / np.maximum(total, 1e-8))
     register = np.where(np.isfinite(mel) & (mel > 135) & (mel < 1100), 1, 0.42)
     activity = median_filter(np.clip(share * (0.38 + 0.62 * voice_probability[frame]) * register, 0, 1), size=19)
+    if separated:
+        # Ratio alone can approach one as the mix fades to numerical noise.
+        stem_rms = librosa.feature.rms(y=signal, frame_length=1024, hop_length=HOP)[0][:count]
+        if len(stem_rms) < count:
+            stem_rms = np.pad(stem_rms, (0, count - len(stem_rms)))
+        floor = max(.0015, float(np.percentile(stem_rms, 95)) * .085)
+        activity *= np.clip((stem_rms - floor) / (2 * floor), 0, 1)
+        activity = uniform_filter1d(activity, size=round(.080 / STEP))
     return [round(float(hz), 2) if np.isfinite(hz) else None for hz in mel], activity
 
 
@@ -104,54 +112,3 @@ def silence_regions(rms: np.ndarray, duration: float) -> list[list[float]]:
     edges = np.flatnonzero(np.diff(np.r_[True, active, True]))
     return [[start * STEP, min(duration, end * STEP)] for start, end in zip(edges[::2], edges[1::2])
             if (end - start) * STEP >= 0.14 and start * STEP < duration]
-
-
-def section_structure(
-    harmonic: np.ndarray, intensity: np.ndarray, vocal: np.ndarray, timing: TimingMap, duration: float,
-) -> list[Section]:
-    chroma = librosa.feature.chroma_stft(S=harmonic ** 2, sr=SAMPLE_RATE, hop_length=HOP, tuning=0)
-    first_bar = next((i for i, time in enumerate(timing.downbeats) if time >= 0), 0)
-    bars = [0.0, *(time for time in timing.downbeats[first_bar + 2::2] if 0 < time < duration - 1.0), duration]
-    vectors, levels, voices = [], [], []
-    for start, end in zip(bars, bars[1:]):
-        a, b = round(start / STEP), min(len(intensity), max(round(start / STEP) + 1, round(end / STEP)))
-        levels.append(float(np.mean(intensity[a:b])))
-        voices.append(float(np.mean(vocal[a:b])))
-        frames = chroma[:, a:b]
-        parts = [np.mean(part, axis=1) for part in np.array_split(frames, min(4, frames.shape[1]), axis=1)]
-        parts += [parts[-1]] * (4 - len(parts))
-        vector = np.concatenate(parts)
-        vector = np.maximum(0, vector - np.mean(vector) * 0.65)
-        vectors.append(vector / max(1e-8, np.linalg.norm(vector)))
-    matrix = np.asarray(vectors)
-    similarity = matrix @ matrix.T
-    clusters = []
-    for i, row in enumerate(similarity):
-        matches = [
-            (row[j], clusters[j]) for j in range(i - 1)
-            if row[j] > 0.89 and abs(levels[j] - levels[i]) < 0.25
-            and (i == 0 or j == 0 or similarity[i-1, j-1] > 0.76)
-        ]
-        clusters.append(max(matches)[1] if matches else i)
-
-    novelty = np.r_[1, 1 - np.diag(similarity, k=1)]
-    choir_level = float(np.quantile(levels, 0.63))
-    quiet_level = min(0.35, float(np.quantile(levels, 0.25)))
-    sparse_vocal = min(0.23, float(np.quantile(voices, 0.25)))
-    sections = []
-    for i, cluster in enumerate(clusters):
-        if clusters.count(cluster) > 1 and np.mean([levels[j] for j, c in enumerate(clusters) if c == cluster]) >= choir_level:
-            label = "chorus"
-        elif len(clusters) > 2 and i == 0:
-            label = "intro"
-        elif len(clusters) > 2 and i == len(clusters) - 1:
-            label = "outro"
-        elif levels[i] < quiet_level or (voices[i] < sparse_vocal and novelty[i] > 0.15):
-            label = "break"
-        else:
-            label = "verse"
-        if sections and sections[-1].label == label and sections[-1].cluster == cluster and novelty[i] < 0.12:
-            sections[-1].end = bars[i + 1]
-        else:
-            sections.append(Section(bars[i], bars[i + 1], label, cluster, levels[i]))
-    return sections

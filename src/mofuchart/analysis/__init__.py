@@ -13,12 +13,13 @@ import numpy as np
 
 from mofuchart.audio import SAMPLE_RATE, decode, integrated_loudness
 
-from .features import HOP, STEP, melody_features, normalize, onset_evidence, section_structure, silence_regions
+from .features import HOP, STEP, melody_features, normalize, onset_evidence, silence_regions
 from .models import Analysis
 from .separation import available, separate
+from .structure import section_structure
 from .timing import estimate_timing, override_timing
 
-VERSION = "v6"
+VERSION = "v7"
 
 
 def cache_directory() -> Path:
@@ -56,6 +57,19 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
         pitch, vocal = [None] * len(rms), np.zeros(len(rms))
     else:
         pitch, vocal = melody_features(stems.get("vocals", harmonic), spectrum, len(rms))
+    melody_pitch, brightness = [], []
+    if stems:
+        instrumental = stems["other"] + stems["bass"]
+        melody_pitch, _ = melody_features(instrumental, spectrum, len(rms))
+        power = np.abs(stems["other"])
+        high = power[70:].sum(axis=0) / np.maximum(1e-8, power.sum(axis=0))
+        brightness = np.round(high, 4).tolist()
+        stem_onsets["vocals"] = [
+            [time, strength] for time, strength in stem_onsets["vocals"]
+            if np.max(vocal[round(time / STEP):round(time / STEP) + round(.12 / STEP)], initial=0) >= .10
+        ]
+    for start, end in silence:
+        vocal[round(start / STEP):round(end / STEP)] = 0
     weights = {}
     # Keep the editor beat grid stable when the user switches separation backends.
     for onset in mix_onsets:
@@ -63,11 +77,11 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
             weights.get(onset.time, 0), onset.confidence * (onset.bass + 0.4 * onset.percussion)
         )
     timing = estimate_timing(pulse, bass, refined, STEP, duration, np.array([weights[t] for t in refined]))
-    sections = section_structure(abs(harmonic), intensity, vocal, timing, duration)
+    sections = section_structure(abs(harmonic), intensity, vocal, timing, duration, HOP)
     return Analysis(
         digest, duration, integrated_loudness(path), timing, onsets, sections, silence, STEP,
         np.round(intensity, 4).tolist(), pitch, np.round(vocal, 4).tolist(),
-        "Demucs htdemucs (CPU)" if stems else "HPSS", stem_onsets,
+        "Demucs htdemucs (CPU)" if stems else "HPSS", stem_onsets, melody_pitch, brightness,
     )
 
 

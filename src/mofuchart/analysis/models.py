@@ -1,6 +1,6 @@
 """Serializable analysis measurements. All times are in seconds."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -53,6 +53,18 @@ class Analysis:
     vocal_activity: list[float]
     separation: str
     stem_onsets: dict[str, list[list[float]]]
+
+    melody_pitch: list[float | None] = field(default_factory=list)
+    brightness: list[float] = field(default_factory=list)
+
+    def is_vocal(self, seconds: float) -> bool:
+        return self.vocal_activity[self.frame(seconds)] >= .16 and not self.is_silent(seconds)
+
+    def melody_at(self, seconds: float) -> float | None:
+        index = self.frame(seconds)
+        if self.melody_pitch and not self.is_vocal(seconds):
+            return self.melody_pitch[index]
+        return self.pitch[index]
 
     @classmethod
     def from_dict(cls, data: dict) -> "Analysis":
