@@ -27,6 +27,15 @@ DIFFICULTIES = {
 JACK_MS = (185, 145, 123, 103, 98)
 
 
+def jack_ok(gap_ms: float, period_ms: float, rank: int) -> bool:
+    """Whether one face may repeat after gap_ms.
+
+    A same-face sixteenth at a moderate tempo is a normal official figure
+    (AAAA dominates Hard words). Faster repeats need the other hand.
+    """
+    return gap_ms >= 85 and gap_ms >= min(JACK_MS[rank], .235 * period_ms)
+
+
 def peak_count(times_ms: list[int], window_ms: int) -> int:
     queue = deque()
     peak = 0

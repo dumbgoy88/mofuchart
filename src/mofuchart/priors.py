@@ -46,3 +46,6 @@ PRIORS = (
 
 SPACING = (48, 96, 144, 192, 419)
 GAP_LABELS = ("sixteenth", "ternary", "eighth", "dotted eighth", "quarter", "long rest", "other")
+
+# p90 average onsets per second by tier (official.chart_metrics bands).
+NPS_P90 = (1.85, 2.49, 3.33, 3.82, 3.92)

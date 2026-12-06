@@ -5,7 +5,19 @@ from math import atan2, cos, degrees, hypot, pi, radians, sin
 from random import Random
 
 from mofuchart.generate.models import Event
-from mofuchart.generate.rhythm import gesture_key, gestures
+from mofuchart.generate.rhythm import gesture_key
+
+
+def phrases(events: list[Event]):
+    """Split at rests of about one beat. Official formations run across vocal
+    breaths shorter than that, so a new direction starts only after a rest."""
+    start = 0
+    for i, (a, b) in enumerate(zip(events, events[1:]), 1):
+        if b.beat - a.beat >= .96:
+            yield start, events[start:i]
+            start = i
+    if events:
+        yield start, events[start:]
 
 MIN_X, MAX_X = 96, 1824
 MIN_Y, MAX_Y = 144, 912
@@ -18,7 +30,7 @@ APPROACH_FREQUENCY = 2
 
 def step_distance(gap):
     # Official Extreme medians: 48 / 96 / 144 / 192 / 419 px.
-    if gap > 1.50:
+    if gap >= 1.48:  # The official 1.5+ beat bin includes 1.5.
         return 419.
     if gap >= .96:
         return 192.
@@ -60,10 +72,13 @@ def path_offsets(group, shape, orientation, mirror):
     points = [(x, y, orientation)]
     for i, (a, b) in enumerate(zip(group, group[1:])):
         direction = orientation
+        # Official phrases open with a readable line (88% of first four-target
+        # windows). Curves and turns develop from the fourth target onward.
+        bend = max(0, i - 2)
         if shape == "arc":
-            direction += mirror * (i - (len(group) - 2) / 2) * .30
+            direction += mirror * bend * .45
         elif shape == "zigzag":
-            direction += mirror * (-1) ** i * .39
+            direction += mirror * (bend % 2) * .62 if bend else 0
         elif shape in ("circle", "square"):
             direction += mirror * i * (pi / 2 if shape == "square" else 2 * pi / max(5, len(group) - 1))
         elif shape == "bend":
@@ -119,15 +134,27 @@ def choose_shape(group, rank, complexity, rng):
     # Opening lines dominate official four-event windows (~88%). Bends can
     # establish the first four targets on a line before turning out of it.
     shapes = ("line", "arc", "zigzag", "bend")
-    weights = (.69, .09 * complexity, (.035 + .012 * rank) * complexity, .19 if len(group) > 4 else 0)
+    # Curves start after the opening line, so a long phrase still reads as a
+    # line first. Official Extreme windows are ~68% line, 13% arc, 5% zigzag.
+    long = len(group) > 4
+    weights = (.52 if long else .90, (.26 if long else .07) * complexity,
+               ((.05 + .025 * rank) if long else .02) * complexity, .15 if long else 0)
     return rng.choices(shapes, weights)[0]
 
 
+TRANSFORMS = (
+    lambda x, y, a: (x, y, a),               # same shape
+    lambda x, y, a: (-x, y, pi - a),         # mirrored left-right
+    lambda x, y, a: (x, -y, -a),             # mirrored top-bottom
+    lambda x, y, a: (-x, -y, a + pi),        # rotated half a turn
+)
+
+
 def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) -> None:
-    visible, forms, rhythm_forms = deque(), {}, {}
+    visible, forms, rhythm_forms, geometry = deque(), {}, {}, {}
     previous_center = None
     previous_beat = None
-    for _, gesture in gestures(events):
+    for _, gesture in phrases(events):
         # Extremely long streams can exceed the screen at the official speed.
         # Break them at the weakest nearby attack and lay out a new direction.
         groups = []
@@ -138,39 +165,73 @@ def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) ->
                             key=lambda i: gesture[i].strength - .20 * (gesture[i].subdivision == 0))
             groups.append(gesture[:split])
             gesture = gesture[split:]
-        for group in groups:
+        for part, group in enumerate(groups):
             first = group[0]
             while visible and visible[0][0] < first.time - max(2400, flight(first)):
                 visible.popleft()
             key = gesture_key(group)
             signature = key[-1]
-            shape = forms.get(key) if rng.random() < .80 else None
-            if shape is None and len(signature) >= 4 and len(set(signature)) > 1 and rng.random() < .63:
-                shape = rhythm_forms.get(signature)
-            shape = shape or choose_shape(group, rank, complexity, rng)
-            forms.setdefault(key, shape)
-            rhythm_forms.setdefault(signature, shape)
             spacing = step_distance(first.beat - previous_beat) if previous_beat is not None else None
-            best = (float("inf"), None)
-            for attempt in range(42):
-                orientation = rng.choice((0, pi, .20, pi - .20, -.20, pi + .20, pi/2, -pi/2, .48, pi + .48))
-                actual_shape = shape if attempt < 32 else "line"
-                curve = path_offsets(group, actual_shape, orientation, rng.choice((-1, 1)))
-                if previous_center is None:
-                    origin = rng.uniform(380, 1540), rng.uniform(254, 802)
-                else:
-                    angle = rng.uniform(-pi, pi)
-                    radius = spacing * rng.uniform(.84, 1.16) if attempt < 32 else spacing * rng.uniform(.6, 2.1)
-                    origin = previous_center[0] + radius * cos(angle), previous_center[1] + radius * sin(angle)
-                bearing = rng.choice((-1, 1))
-                rows = notes_at(group, curve, origin, bearing)
-                cost = cost_of(rows, visible)
-                # Prefer central areas when more than one option is clear.
-                cost += .000006 * ((origin[0] - 960) ** 2 + (origin[1] - 534) ** 2)
-                if cost < best[0]:
-                    best = (cost, rows)
-                if cost < 2.3 and attempt >= 2:
-                    break
+            best = (float("inf"), None, None, None)
+            # A repeated musical phrase (same section cluster, bar, phase and
+            # rhythm) reuses the earlier formation, often reflected or rotated.
+            memory = geometry.get(key)
+            # Equal-gap lines already match each other, so deliberate reuse is
+            # set below the official 64% (Extreme) measured reuse rate.
+            if memory is not None and len(group) >= 3 and rng.random() < (.75, .70, .55, .45, .40)[rank]:
+                curve, origin = memory
+                order = [0, 1, 2, 3] if rng.random() < .25 else [1, 2, 3, 0]
+                for t in order:
+                    moved = [TRANSFORMS[t](x, y, a) for x, y, a in curve]
+                    starts = [origin] if t == 0 else []
+                    if previous_center is not None:
+                        starts += [(previous_center[0] + spacing * cos(angle), previous_center[1] + spacing * sin(angle))
+                                   for angle in (rng.uniform(-pi, pi) for _ in range(10))]
+                    else:
+                        starts += [(rng.uniform(380, 1540), rng.uniform(254, 802)) for _ in range(10)]
+                    for start in starts:
+                        rows = notes_at(group, moved, start, rng.choice((-1, 1)))
+                        cost = cost_of(rows, visible)
+                        if cost < best[0]:
+                            best = (cost, rows, curve, start)
+                    if best[0] < 2.3:
+                        break
+                if best[0] >= 2.3:
+                    best = (float("inf"), None, None, None)
+            if best[1] is None:
+                shape = forms.get(key) if rng.random() < .80 else None
+                if shape is None and len(signature) >= 4 and len(set(signature)) > 1 and rng.random() < .63:
+                    shape = rhythm_forms.get(signature)
+                shape = shape or choose_shape(group, rank, complexity, rng)
+                forms.setdefault(key, shape)
+                rhythm_forms.setdefault(signature, shape)
+                for attempt in range(42):
+                    orientation = rng.choice((0, pi, .20, pi - .20, -.20, pi + .20, pi/2, -pi/2, .48, pi + .48))
+                    actual_shape = shape if attempt < 32 else "line"
+                    if part and attempt < 24:
+                        # A long stream split for screen space continues its
+                        # heading, so the join reads as a bend, not a jump.
+                        orientation = heading + rng.choice((0, .25, -.25, .5, -.5, .8, -.8)) * (1 + attempt // 8)
+                        actual_shape = "line"
+                    curve = path_offsets(group, actual_shape, orientation, rng.choice((-1, 1)))
+                    if part and attempt < 24:
+                        origin = (previous_center[0] + spacing * cos(orientation),
+                                  previous_center[1] + spacing * sin(orientation))
+                    elif previous_center is None:
+                        origin = rng.uniform(380, 1540), rng.uniform(254, 802)
+                    else:
+                        angle = rng.uniform(-pi, pi)
+                        radius = spacing * rng.uniform(.84, 1.16) if attempt < 32 else spacing * rng.uniform(.6, 2.1)
+                        origin = previous_center[0] + radius * cos(angle), previous_center[1] + radius * sin(angle)
+                    bearing = rng.choice((-1, 1))
+                    rows = notes_at(group, curve, origin, bearing)
+                    cost = cost_of(rows, visible)
+                    # Prefer central areas when more than one option is clear.
+                    cost += .000006 * ((origin[0] - 960) ** 2 + (origin[1] - 534) ** 2)
+                    if cost < best[0]:
+                        best = (cost, rows, curve, origin)
+                    if cost < 2.3 and attempt >= 2:
+                        break
             rows = best[1]
             if rows is None or best[0] >= 110:
                 # Preserve readable targets even for an unusually long flight
@@ -182,14 +243,20 @@ def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) ->
                             trial = notes_at(group, curve, (x, y), 1)
                             cost = cost_of(trial, visible)
                             if cost < best[0]:
-                                best = cost, trial
+                                best = cost, trial, curve, (x, y)
                 rows = best[1]
+            geometry.setdefault(key, (best[2], best[3]))
             for event, row in zip(group, rows, strict=True):
                 event.positions = [(x, y) for _, x, y, _, _ in row]
                 event.angles = [angle for _, _, _, angle, _ in row]
                 visible.extend(row)
             previous_center = (sum(x for x, _ in group[-1].positions) / len(group[-1].positions),
                                sum(y for _, y in group[-1].positions) / len(group[-1].positions))
+            if len(group) > 1:
+                (ax, ay), (bx, by) = group[-2].positions[0], group[-1].positions[0]
+                heading = atan2(by - ay, bx - ax)
+            else:
+                heading = rng.uniform(-pi, pi)
             previous_beat = group[-1].beat
     place_chains(events)
 

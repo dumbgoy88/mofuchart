@@ -4,7 +4,8 @@ from dataclasses import replace
 from random import Random
 
 from mofuchart.analysis.models import Analysis
-from mofuchart.difficulty import DIFFICULTIES, estimate_stars, star_prediction
+from mofuchart.difficulty import DIFFICULTIES, star_prediction
+from mofuchart.priors import NPS_P90, PRIORS
 from mofuchart.profiles import Profile
 
 from .buttons import assign_buttons
@@ -19,13 +20,30 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
         return {}
     highest_rank = max(DIFFICULTIES[name].rank for name in names)
     pool = candidates(analysis, profile, Random(f"{seed}:attacks"))
-    anchors, result = [], {}
+    anchors, result, ladder = [], {}, {}
     for name, difficulty in DIFFICULTIES.items():
         density = difficulty.target_nps * profile.density
         if difficulty.rank == 4:
-            density = max(density, len(anchors) / analysis.duration + .06 * profile.density)
+            # Official Extra Extreme keeps Extreme's rhythmic backbone at about
+            # +0.10 NPS and differs mainly in mechanics. Build it as a sibling
+            # of Extreme on Hard's anchors instead of a forced superset.
+            anchors = ladder[2]
+            density = max(density, len(ladder[3]) / analysis.duration + .10 * profile.density)
         best = None
-        target_star = difficulty.star_anchor + max(-.30, min(.30, .85 * (profile.density - 1)))
+        # The official regression rates tier-median official charts at about
+        # 2.9 / 4.2 / 5.6 / 7.7 / 8.3 stars. Aim near the middle of each tier's
+        # band without pushing density far past the official median, which
+        # would only add sixteenths once phrase rests are enforced.
+        target_star = (2.8, 4.35, 6.25, 8.2, 9.25)[difficulty.rank]
+        target_star += max(-.30, min(.30, .85 * (profile.density - 1)))
+        # Tune the onset budget toward the middle of the tier's star band with
+        # the official regression, but stay inside the corpus density band.
+        # Extra Extreme gets its extra difficulty from mechanics, not density.
+        prior_nps = PRIORS[difficulty.rank].nps
+        ceiling = (prior_nps + .55 * (NPS_P90[difficulty.rank] - prior_nps)) * max(1., profile.density)
+        if difficulty.rank == 4:
+            ceiling = len(ladder[3]) / analysis.duration + .15 * profile.density
+        floor = .60 * difficulty.target_nps
         for _ in range(4):
             selected = select_rhythm(analysis, difficulty, profile, pool, anchors, density)
             events = [replace(event) for event in selected]
@@ -37,20 +55,15 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
             distance = abs(prediction - target_star)
             if best is None or distance < best[0]:
                 best = (distance, selected, events)
-            # Preserve a user's explicit sparse chart control. Otherwise tune
-            # onset budget against the fitted rating, without relabeling stars.
-            if (abs(estimate_stars(events, analysis.duration, difficulty) - difficulty.star_anchor) <= .5
-                    or profile.density < .55):
+            # Preserve a user's explicit sparse chart control.
+            if distance <= .15 or profile.density < .55:
                 break
-            # Aim inside the nearest rating boundary. This avoids erasing the
-            # density distinction between a chart and its arcade alternate.
-            rating_goal = min(target_star + .31, max(target_star - .38, prediction))
-            next_density = max(.60 * difficulty.target_nps, min(1.42 * difficulty.target_nps,
-                               density + .80 * (rating_goal - prediction) / 1.35))
+            next_density = max(floor, min(ceiling, density + .80 * (target_star - prediction) / 1.35))
             if abs(next_density - density) < .035:
                 break
             density = next_density
         _, anchors, events = best
+        ladder[difficulty.rank] = anchors
         if name in names:
             place(events, Random(f"{seed}:{name}:layout"), profile.complexity, difficulty.rank)
             result[name] = events

@@ -1,6 +1,6 @@
 """Rank measured attacks, then build a nested rhythm ladder."""
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import Counter
 from math import log2
 from random import Random
@@ -8,7 +8,7 @@ from random import Random
 import numpy as np
 
 from mofuchart.analysis.models import Analysis
-from mofuchart.difficulty import Difficulty
+from mofuchart.difficulty import Difficulty, peak_count
 from mofuchart.priors import PRIORS
 from mofuchart.profiles import Profile
 
@@ -26,11 +26,52 @@ def gap_classes(gaps):
     )
 
 
+def beat_grids(analysis: Analysis, beats: np.ndarray) -> np.ndarray:
+    """Classify each beat as binary (16ths) or ternary (triplets) from its raw attacks.
+
+    Every attack inside a beat votes for the grid that explains it with a clear
+    margin. Charting one grid per beat avoids figures such as 2.33 then 2.75,
+    which no musician would play inside a single beat.
+    """
+    count = max(0, len(beats) - 1)
+    if not count:
+        return np.zeros(0, dtype=bool)
+    attacks = [(on.time, on.confidence) for on in analysis.onsets]
+    for stem, values in analysis.stem_onsets.items():
+        weight = 1.3 if stem == "vocals" else 1.
+        attacks.extend((time, weight * strength) for time, strength in values)
+    if not attacks:
+        return np.zeros(count, dtype=bool)
+    times, weights = map(np.asarray, zip(*attacks))
+    index = np.searchsorted(beats, times, side="right") - 1
+    inside = (index >= 0) & (index < count)
+    times, weights, index = times[inside], weights[inside], index[inside]
+    period = np.diff(beats)[index]
+    fraction = (times - beats[index]) / period
+    binary = np.min(abs(fraction[:, None] - np.array([.25, .5, .75])), axis=1)
+    ternary = np.min(abs(fraction[:, None] - np.array([1/3, 2/3])), axis=1)
+    inner = (fraction > .12) & (fraction < .88)
+    votes = np.zeros((count, 2))
+    for column, vote in enumerate((inner & (binary + .025 < ternary), inner & (ternary + .025 < binary))):
+        np.add.at(votes[:, column], index[vote], weights[vote])
+    return votes[:, 1] > np.maximum(.6, 1.5 * votes[:, 0])
+
+
+def swing_share(pool) -> float:
+    """Share of beats with off-beat material that sit on a triplet grid."""
+    beats = {}
+    for event, _ in pool:
+        if event.subdivision:
+            beats[int(event.beat)] = event.ternary
+    return sum(beats.values()) / len(beats) if beats else 0.
+
+
 def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[Event, float]]:
     beats = np.asarray(analysis.timing.beats)
     grid = (beats[:-1, None] + np.diff(beats)[:, None] * SUBDIVISIONS).ravel()
     if not grid.size:
         return []
+    ternary_beats = beat_grids(analysis, beats)
     evidence = np.zeros((len(grid), 6))
     errors = np.full(len(grid), np.inf)
 
@@ -79,6 +120,9 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
             continue
         i, sub = divmod(int(slot), len(SUBDIVISIONS))
         beat_part = SUBDIVISIONS[sub]
+        on_triplet = beat_part in (1/3, 2/3)
+        if beat_part and on_triplet != bool(ternary_beats[i]):
+            continue
         bar = max(0, bisect_right(bars, time + .003) - 1)
         bar_start = bars[bar] if bars else 0.
         section_index = max(0, bisect_right(starts, time + .003) - 1)
@@ -90,18 +134,24 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
         voicing = analysis.is_vocal(time + .045)
         vocal = voice * (1. if voicing else .27)
         melody *= .56 if voicing else 1.
-        drums = .72 * drums + .28 * bass
+        percussion = .72 * drums + .28 * bass
         activity = analysis.intensity[analysis.frame(time + .045)]
         phrase_start = voicing and not analysis.is_vocal(time - .19)
-        score = .29 * mix + .75 * profile.vocal_emphasis * vocal
-        score += .49 * profile.instrumental_emphasis * melody + .50 * profile.percussion * drums
-        score += (.27 if voicing else .16) * pitch_attack + .10 * activity
+        pitch_weight = .27 if voicing else .16
+        contributions = {
+            "mix": .29 * mix, "vocals": .75 * profile.vocal_emphasis * vocal,
+            "other": .49 * profile.instrumental_emphasis * melody,
+            "drums" if drums >= bass else "bass": .50 * profile.percussion * percussion,
+            "pitch": pitch_weight * pitch_attack,
+        }
+        score = sum(contributions.values()) + .10 * activity
         score += .09 * phrase_start + .055 * (phase == 0) + rng.uniform(0., .024)
         score -= .10 * min(1., errors[slot] / .05)
         event = Event(round(time * 1000), beat_part, bar_start, (section.cluster, section_bar), phase,
-                      section_index, max(mix, vocal, drums, melody), float(errors[slot]), vocal,
+                      section_index, max(mix, vocal, percussion, melody), float(errors[slot]), vocal,
                       beat=i + beat_part, period=1000 * period, pitch=analysis.melody_at(time + .064),
-                      pitch_change=pitch_attack, accent=drums, gesture_start=phrase_start)
+                      pitch_change=pitch_attack, accent=percussion, gesture_start=phrase_start,
+                      source=max(contributions, key=contributions.get), ternary=bool(ternary_beats[i]))
         result.append((event, score))
     # A phase heard in multiple audio occurrences becomes a more useful anchor.
     recurrence = Counter((e.motif, e.phase) for e, s in result if s >= .47)
@@ -113,7 +163,11 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     rank = difficulty.rank
     prior = PRIORS[rank]
     # Arcade priors govern changes to IOIs, not repeating measure templates.
+    # Official charts use triplets almost only in swung songs (per-tier median
+    # triplet share is zero, p90 ~39%). Hard keeps them for clearly swung music.
+    triplets = rank >= 3 or (rank == 2 and swing_share(pool) >= .25)
     allowed = [(e, s) for e, s in pool if e.subdivision in difficulty.subdivisions
+               and (triplets or e.subdivision not in (1/3, 2/3))
                and (rank != 0 or e.subdivision == 0 or (analysis.stem_onsets and e.vocal > .50))]
     if not allowed:
         return []
@@ -125,7 +179,7 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     # Each insertion sees the actual interval it splits and its neighborhood
     # density. Soft budgets create peaks and rests without stamping a bar pattern.
     target_gaps = np.asarray(prior.gaps)
-    factor = (.18, .23, .28, .25, .25)[rank]
+    factor = (.22, .30, .40, .42, .42)[rank]
     sections = np.array([e.section for e in events])
     window = np.array([0 if e.time < 250 * analysis.duration else 2 if e.time >= 750 * analysis.duration else 1
                        for e in events])
@@ -167,7 +221,9 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
         inside = sections == section_id
         lo, hi = np.quantile(buildup[inside], (.15, .94))
         activity_bias[inside] = np.clip((buildup[inside] - lo) / max(.15, hi - lo), 0, 1)
-    local_goal = np.maximum(2.5, 8 * period * density * (.52 + .99 * activity_bias))
+    # Official 2 s peaks are 2.0-2.3x the chart average: let busy passages
+    # collect runs and leave quieter ones open.
+    local_goal = np.maximum(2.5, 8 * period * density * (.30 + 1.55 * activity_bias))
     scores += .11 * activity_bias
 
     def add(index):
@@ -212,6 +268,20 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
             enabled &= (beats - before >= .239) & (after - beats >= .239)
             if rank < 3:
                 selection -= (0.25 if rank == 0 else .10) * ((beats - before < .48) | (after - beats < .48))
+            # Official phrases (runs without a ~1 beat rest) rarely exceed the
+            # p90 length. Long unbroken runs read as a stream, not a gesture.
+            breaks = np.concatenate(([0], np.cumsum(np.diff(current) >= .96)))
+            run_length = np.bincount(breaks)[breaks]
+            join_left = valid_before & (beats - before < .96)
+            join_right = valid_after & (after - beats < .96)
+            left_run = np.where(join_left, run_length[np.maximum(0, insertion - 1)], 0)
+            right_run = np.where(join_right, run_length[np.minimum(insertion, len(current) - 1)], 0)
+            same_run = join_left & join_right & (
+                breaks[np.maximum(0, insertion - 1)] == breaks[np.minimum(insertion, len(current) - 1)])
+            merged = np.where(same_run, left_run + 1, left_run + right_run + 1)
+            excess = np.maximum(0, merged - prior.gesture_p90)
+            selection -= np.minimum(1.4, .16 * excess + .04 * excess ** 2)
+            enabled &= merged <= 2 * prior.gesture_p90 + 1
             selection += np.fromiter(
                 (.28 * motif_hits[key] / (repeated[key] - 1) if repeated[key] > 1 else 0 for key in keys),
                 float, count=len(keys),
@@ -219,7 +289,79 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
         if not enabled.any():
             break
         add(int(np.argmax(np.where(enabled, selection, -np.inf))))
+    accepted = align_repeats(analysis, difficulty, events, np.asarray(base_scores), accepted,
+                             {assigned[a.time] for a in anchors})
     return [events[index] for index in accepted]
+
+
+def section_bars(events) -> Counter:
+    bars = Counter()
+    for e in events:
+        bars[e.section] = max(bars[e.section], e.motif[1] + 1)
+    return bars
+
+
+def align_repeats(analysis: Analysis, difficulty: Difficulty, events, scores, accepted, anchors):
+    """Copy the first occurrence's rhythm onto later occurrences of the same section cluster.
+
+    A slot is copied only if the repeat has its own measured attack at the same
+    bar and phase (the pool contains no slot without one). Repeats whose audio
+    supports fewer than 60% of the reference onsets are left alone. Lower-tier
+    anchors are always retained so the difficulty ladder stays nested.
+    """
+    rank = difficulty.rank
+    prior = PRIORS[rank]
+    slots = {(e.section, e.motif[1], e.phase): i for i, e in enumerate(events)}
+    bars = section_bars(events)
+    occurrences = {}
+    for index, section in enumerate(analysis.sections):
+        occurrences.setdefault(section.cluster, []).append(index)
+    chosen = set(accepted)
+    for indexes in occurrences.values():
+        reference = next((i for i in indexes if any(events[j].section == i for j in chosen)), None)
+        for repeat in indexes:
+            if reference is None or repeat <= reference:
+                continue
+            limit = min(bars[reference], bars[repeat])
+            wanted = [(e.motif[1], e.phase) for e in (events[j] for j in chosen)
+                      if e.section == reference and e.motif[1] < limit]
+            available = [slots[repeat, bar, phase] for bar, phase in wanted if (repeat, bar, phase) in slots]
+            if len(wanted) < 4 or len(available) < .6 * len(wanted):
+                continue
+            current = [j for j in chosen if events[j].section == repeat and events[j].motif[1] < limit]
+            kept = (chosen - set(current)) | (set(current) & anchors)
+            order = sorted(set(available) - kept, key=lambda j: -scores[j])
+            leftovers = sorted(set(current) - set(available) - anchors, key=lambda j: -scores[j])
+            times = sorted(events[j].time for j in kept)
+            beats = sorted(events[j].beat for j in kept)
+            added = 0
+            goal = round(.92 * len(current)) - len(set(current) & anchors)
+            for j in order + leftovers:
+                if j in leftovers and added >= goal:
+                    break
+                if fits(events[j], times, beats, difficulty, prior):
+                    kept.add(j)
+                    insort(times, events[j].time)
+                    insort(beats, events[j].beat)
+                    added += 1
+            chosen = kept
+    return sorted(chosen, key=lambda j: events[j].time)
+
+
+def fits(event, times, beats, difficulty, prior) -> bool:
+    i = bisect_left(times, event.time)
+    if (i < len(times) and times[i] - event.time < difficulty.min_gap_ms) or (
+            i and event.time - times[i - 1] < difficulty.min_gap_ms):
+        return False
+    k = bisect_left(beats, event.beat)
+    if (k < len(beats) and beats[k] - event.beat < .239) or (k and event.beat - beats[k - 1] < .239):
+        return False
+    for window, limit in [(500, difficulty.burst), (1000, difficulty.peak),
+                          (2000, round(prior.peak_2s * 2)), (4000, round(prior.peak_4s * 4))]:
+        local = times[bisect_left(times, event.time - window):bisect_right(times, event.time + window)]
+        if peak_count(local + [event.time], window) > limit:
+            return False
+    return True
 
 
 def gestures(events: list[Event]):

@@ -5,8 +5,10 @@ from collections import Counter
 from math import log2
 from random import Random
 
+import numpy as np
+
 from mofuchart.analysis.models import Analysis
-from mofuchart.difficulty import Difficulty, JACK_MS, peak_count
+from mofuchart.difficulty import Difficulty, jack_ok, peak_count
 from mofuchart.priors import PRIORS
 from mofuchart.profiles import Profile
 
@@ -15,18 +17,50 @@ from .rhythm import gesture_key, gestures
 
 # Adjacent pairs on the controller diamond, covering 80% of official two-face chords.
 BUTTON_RING = (0, 3, 2, 1)
+# Rotations and reflections of the diamond. A repeated phrase keeps its button
+# relationships (which faces repeat, which neighbor follows) under a new mapping.
+SYMMETRIES = tuple(
+    {BUTTON_RING[i]: BUTTON_RING[(sign * i + shift) % 4] for i in range(4)}
+    for sign in (1, -1) for shift in range(4)
+)
+VOCAL_SOURCES = ("vocals", "pitch")
 
 
-def sustain_duration(event, analysis):
+def stem_attacks(analysis: Analysis) -> dict[str, list[float]]:
+    """Clearly audible attacks per stem, used to end a sustain at the next syllable."""
+    result = {}
+    for stem, values in analysis.stem_onsets.items():
+        if values:
+            # Strong attacks only: Demucs stems also report consonants and
+            # vibrato wobble. Instrumental stems keep only their accents.
+            floor = float(np.quantile([s for _, s in values], .6 if stem == "vocals" else .85))
+            result[stem] = sorted(t for t, s in values if s >= floor)
+    if not result:
+        # Without stems, only pitched attacks end a sustain; drum hits do not.
+        result["mix"] = sorted(on.time for on in analysis.onsets
+                               if on.confidence >= .2 and max(on.vocal, on.melody) > on.percussion)
+    return result
+
+
+def sustain_duration(event, analysis, attacks=None):
+    """Milliseconds the note's pitch holds steady with no new attack of its stem."""
     start = event.time / 1000
     pitch = analysis.melody_at(start + .11)
     if not pitch:
         return 0.
     # Use the originating instrument through the sustain, even if the vocalist
     # drops below the activity threshold on a held syllable.
-    pitches = analysis.pitch if analysis.is_vocal(start + .085) or not analysis.melody_pitch else analysis.melody_pitch
+    voiced = analysis.is_vocal(start + .085) or not analysis.melody_pitch
+    pitches = analysis.pitch if voiced else analysis.melody_pitch
+    limit = min(1750, round((analysis.duration - start) * 1000))
+    if attacks:
+        stem = attacks.get("vocals" if voiced else "other") or attacks.get("mix") or []
+        i = bisect_right(stem, start + .09)
+        if i < len(stem):
+            # A repeated syllable on one pitch is a new note, not a sustain.
+            limit = min(limit, round((stem[i] - start) * 1000) - 40)
     in_tune = end = 0.
-    for offset in range(120, min(1750, round((analysis.duration - start) * 1000)), 35):
+    for offset in range(120, limit, 35):
         seconds = start + offset / 1000
         value = pitches[analysis.frame(seconds)]
         if not value or abs(log2(value / pitch)) > .093 or analysis.is_silent(seconds):
@@ -38,17 +72,29 @@ def sustain_duration(event, analysis):
     return end if in_tune >= end * .69 else 0.
 
 
+def in_syllable_run(events, i, analysis) -> bool:
+    """Whether a note sits inside a sung run, where a slide would break the line."""
+    e = events[i]
+    before = e.beat - events[i - 1].beat if i else 99.
+    after = events[i + 1].beat - e.beat if i + 1 < len(events) else 99.
+    sung = e.source in VOCAL_SOURCES or analysis.is_vocal(e.time / 1000)
+    return sung and before < .74 and after < .74
+
+
 def choose_mechanics(events, analysis, difficulty, profile, rng):
     rank = difficulty.rank
     prior = PRIORS[rank]
     n = len(events)
     times = [e.time for e in events]
-    sustain = [sustain_duration(e, analysis) for e in events]
+    attacks = stem_attacks(analysis)
+    sustain = [sustain_duration(e, analysis, attacks) for e in events]
     # A practical window can contain other actions. The serialization carries
     # no release timestamp for the arcade hold bonus.
+    following = [times[i + 1] - times[i] if i + 1 < n else 10_000 for i in range(n)]
     scores = [
         duration / 950 + .20 * (e.pitch is not None) + .14 * e.vocal + rng.random() * .18
-        for e, duration in zip(events, sustain)
+        + .25 * (following[i] < max(duration, 2.5 * e.period))
+        for i, (e, duration) in enumerate(zip(events, sustain))
     ]
     hold_until = {}
     last_holds = []
@@ -65,24 +111,26 @@ def choose_mechanics(events, analysis, difficulty, profile, rng):
                 continue
             e.kind, e.end_time = "SustainNote", end
         else:
-            e.hold = True
             # Ask the word author to leave room for the bonus while the melody
             # sustains, extending to at least 2.5 beats when the chart permits.
+            e.hold = True
             end = min(e.time + 1900, max(end, e.time + round(2.5 * e.period)))
         hold_until[i] = end
         last_holds.append(e.time)
 
+    brightness = analysis.brightness
     slide_scores = []
     for i, e in enumerate(events):
         seconds = e.time / 1000
         span = max(.16, e.period / 1000)
-        brightness = analysis.brightness
         sweep = abs(brightness[analysis.frame(seconds + span)] - brightness[analysis.frame(seconds - .09)]) if brightness else 0.
         before, after = analysis.melody_at(seconds - .06), analysis.melody_at(seconds + span * .65)
         glide = min(1., abs(log2(after / before)) * 2.5) if before and after else 0.
         swell = max(0., analysis.intensity[analysis.frame(seconds + span * .50)]
                     - analysis.intensity[analysis.frame(seconds - .09)])
+        gap_after = (events[i + 1].beat - e.beat) if i + 1 < n else 4.
         score = 2.6 * sweep + .8 * swell + .52 * glide + .18 * e.pitch_change + .24 * e.accent
+        score += .22 * min(1., max(0., gap_after - .5))  # phrase ends and fills
         score -= .27 * e.vocal + .13 * (e.subdivision in (.25, .75))
         slide_scores.append(score + rng.random() * .15)
     slide_times = []
@@ -93,23 +141,23 @@ def choose_mechanics(events, analysis, difficulty, profile, rng):
         e = events[i]
         if i in hold_until or slide_scores[i] < .30 or any(abs(e.time - t) < 670 for t in slide_times):
             continue
+        # Slides belong on sweeps, risers and phrase boundaries, never in the
+        # middle of a sung syllable run.
+        if in_syllable_run(events, i, analysis):
+            continue
         if any(abs(e.time - t) < 750 for t in last_holds) and (rank < 3 or rng.random() < .55):
             continue
-        # Chains can pass other actions on the timeline but never extend into
-        # another slide. Leave space for the hand to return to the face buttons.
+        # A chain occupies the thumb that plays face buttons. It ends before
+        # the next action and never runs into silence.
         next_silence = next((a * 1000 for a, _ in analysis.silence if a * 1000 > e.time), analysis.duration * 1000)
+        room = min(next_silence, times[i + 1] if i + 1 < n else analysis.duration * 1000) - e.time - 70
         if (chains < round(prior.chains * profile.slides * n) and slide_scores[i] > .48
-                and next_silence - e.time > e.period * 1.2):
-            e.chain_beats = rng.choices((.5, 1., 1.5, 2.), (1, 6, 2, .3))[0]
-            e.chain_beats = min(e.chain_beats, .125 * int((next_silence - e.time - 80) / (.125 * e.period)))
-            chains += 1
+                and room > e.period * .5):
+            beats = rng.choices((.5, 1., 1.5, 2.), (1, 6, 2, .3))[0]
+            e.chain_beats = min(beats, .125 * int(room / (.125 * e.period)))
+            chains += e.chain_beats > 0
         e.buttons = (4 if (e.pitch and i and events[i-1].pitch and e.pitch < events[i-1].pitch) else 5,)
         slide_times.append(e.time)
-
-    for e, t in zip(events, times):
-        if e.chain_beats:
-            following = min((s for s in slide_times if s > t), default=analysis.duration * 1000)
-            e.chain_beats = max(0., min(e.chain_beats, .125 * int((following - t - 70) / (.125 * e.period))))
 
     chord_indexes = set()
     accent_order = sorted(range(n), key=lambda i: (
@@ -165,23 +213,34 @@ def author_word(group, prior, rank, complexity, rng, remembered):
     return switches
 
 
+def repeat_mapping(rank, rng):
+    """Face mapping for a repeated phrase. Official Extreme repeats keep the
+    shape 64% of the time but the exact buttons only 3.2% of the time."""
+    if rank <= 1 or (rank == 2 and rng.random() < .5) or rng.random() < .04:
+        return SYMMETRIES[0]
+    return rng.choice(SYMMETRIES[1:])
+
+
 def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficulty, profile: Profile, rng: Random):
     rank = difficulty.rank
     prior = PRIORS[rank]
     hold_until, chords = choose_mechanics(events, analysis, difficulty, profile, rng)
-    words, used = {}, Counter()
+    words, faces, used = {}, {}, Counter()
     last_hit = [-10_000] * 4
     held = [-10_000] * 4
     matches = switches = 0
-    previous = previous_pitch = None
+    previous = previous_pitch = previous_beat = None
+    hold_face = None
     contour = rng.choice((-1, 1))
     for start, group in gestures(events):
         key = gesture_key(group)
         word = author_word(group, prior, rank, profile.complexity, rng, words.get(key))
         words.setdefault(key, word)
+        remembered = faces.get(key)
+        mapping = repeat_mapping(rank, rng) if remembered else None
         for index, e in enumerate(group, start):
             if e.buttons[0] >= 4:
-                previous = previous_pitch = None
+                previous = previous_pitch = previous_beat = None
                 continue
             slot = index - start
             desired = word[slot]
@@ -189,32 +248,56 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
             if slot == 0:
                 pitch_motion = abs(log2(e.pitch / previous_pitch)) * 4 if e.pitch and previous_pitch else 0.
                 desired = rng.random() < max(.025, prior.switch * (.76 + min(.42, pitch_motion)) + 1.9 * deficit)
-            weights = []
-            for button in range(4):
-                palette = prior.faces[button] * len(events)
-                score = 1.6 * log2(max(.005, prior.faces[button]) * 4)
-                score += max(-4., min(3., (palette - used[button] * len(events) / max(1, index)) / max(1., .12 * len(events))))
-                score += rng.uniform(0, 1.05)
-                if previous is not None and (button != previous) != desired:
-                    score -= 7.
-                if (previous is not None and e.pitch and previous_pitch and button != previous
-                        and abs(log2(e.pitch / previous_pitch)) > .08):
-                    step = contour if e.pitch > previous_pitch else -contour
-                    if button == BUTTON_RING[(BUTTON_RING.index(previous) + step) % 4]:
-                        score += .95
-                if e.time < held[button]:
-                    score -= 5.5 if rank >= 2 else 1.8
-                if e.time - last_hit[button] < JACK_MS[rank]:
-                    score -= 100.
-                weights.append(score)
-            button = max(range(4), key=weights.__getitem__)
+            # Below Extreme, sixteenth figures stay on one face. Alternating
+            # faces at sixteenth speed is an Extreme technique.
+            sixteenth = previous_beat is not None and e.beat - previous_beat < .30
+            if sixteenth and rank <= 2:
+                desired = False
+
+            def allowed(button):
+                return jack_ok(e.time - last_hit[button], e.period, rank) and (rank < 2 or e.time >= held[button])
+
+            choice = None
+            if remembered and slot < len(remembered) and remembered[slot] is not None:
+                candidate = mapping[remembered[slot]]
+                if allowed(candidate) and not (sixteenth and rank <= 2 and previous is not None
+                                               and candidate != previous):
+                    choice = candidate
+            if choice is None:
+                weights = []
+                for button in range(4):
+                    palette = prior.faces[button] * len(events)
+                    score = 1.6 * log2(max(.005, prior.faces[button]) * 4)
+                    score += max(-4., min(3., (palette - used[button] * len(events) / max(1, index))
+                                          / max(1., .12 * len(events))))
+                    score += rng.uniform(0, 1.05)
+                    if previous is not None and (button != previous) != desired:
+                        score -= 7. if not (sixteenth and rank <= 2) else 40.
+                    if (previous is not None and e.pitch and previous_pitch and button != previous
+                            and abs(log2(e.pitch / previous_pitch)) > .08):
+                        step = contour if e.pitch > previous_pitch else -contour
+                        if button == BUTTON_RING[(BUTTON_RING.index(previous) + step) % 4]:
+                            score += .95
+                    if e.time < held[button]:
+                        score -= 5.5 if rank >= 2 else 1.8
+                    if button == hold_face and rank >= 2:
+                        # Official holds are bonus opportunities where another
+                        # face comes next (80.6% on Extreme), not a lone press.
+                        score -= 9.
+                    if not jack_ok(e.time - last_hit[button], e.period, rank):
+                        score -= 100.
+                    weights.append(score)
+                choice = max(range(4), key=weights.__getitem__)
+            button = choice
             e.buttons = (button,)
+            hold_face = None
             if index in hold_until:
                 held[button] = hold_until[index]
+                hold_face = button if rng.random() < .82 else None
             if index in chords and e.kind == "Note":
                 step = rng.choice((-1, 1)) if rng.random() < .80 else 2
                 neighbor = BUTTON_RING[(BUTTON_RING.index(button) + step) % 4]
-                if e.time >= held[neighbor] and e.time - last_hit[neighbor] >= JACK_MS[rank]:
+                if e.time >= held[neighbor] and jack_ok(e.time - last_hit[neighbor], e.period, rank):
                     e.buttons += (neighbor,)
             used.update(e.buttons)
             for face in e.buttons:
@@ -224,3 +307,6 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
                 matches += 1
             previous = button if len(e.buttons) == 1 else None
             previous_pitch = e.pitch
+            previous_beat = e.beat
+        if remembered is None:
+            faces[key] = [e.buttons[0] if e.buttons[0] < 4 else None for e in group]

@@ -9,7 +9,7 @@ import numpy as np
 import soundfile as sf
 
 from .analysis.models import Analysis, Section
-from .difficulty import DIFFICULTIES, JACK_MS, button_change_rate, peak_count, single_face, star_prediction
+from .difficulty import DIFFICULTIES, button_change_rate, jack_ok, peak_count, single_face, star_prediction
 from .generate.models import Event
 from .generate.rhythm import gap_classes
 from .layout import (
@@ -131,7 +131,7 @@ def playability(events, rank, motion=None):
             bad["short_intervals"] += 1
         event_times.extend([event.time] * (2 if event.kind == "DoubleNote" else len(event.buttons)))
         for button in event.buttons:
-            if button < 4 and event.time - last_face.get(button, -10000) < JACK_MS[rank]:
+            if button < 4 and not jack_ok(event.time - last_face.get(button, -10000), event.period, rank):
                 bad["fast_jacks"] += 1
             if event.time <= sustain_end.get(button, -1):
                 bad["sustain_conflicts"] += 1

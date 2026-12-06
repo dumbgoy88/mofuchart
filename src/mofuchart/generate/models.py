@@ -26,3 +26,7 @@ class Event:
     gesture_start: bool = False
     chain_beats: float = 0.
     chain: list[tuple[int, int, int]] = field(default_factory=list)
+    # The stem whose attack motivated this onset: vocals, drums, bass, other,
+    # mix or pitch (a voiced note change without a transient).
+    source: str = "mix"
+    ternary: bool = False

@@ -30,14 +30,15 @@ def test_nested_onsets_and_arcade_holds(tmp_path):
     sf.write(path, samples, rate)
     analysis = analyze(path, bpm=120, offset_ms=80, cached=False)
     charts = generate_charts(analysis, list(DIFFICULTIES), PROFILES["balanced"], 0)
-    anchors = set()
+    times = {name: {e.time for e in chart} for name, chart in charts.items()}
+    # Easy ⊂ Normal ⊂ Hard ⊂ Extreme. Extra Extreme is Extreme's sibling on Hard's anchors.
+    ladder = ("easy", "normal", "hard", "extreme")
+    assert all(times[a] <= times[b] for a, b in zip(ladder, ladder[1:]))
+    assert times["hard"] <= times["extra extreme"]
     for name, chart in charts.items():
-        times = {e.time for e in chart}
-        assert anchors <= times
         assert all(not analysis.is_silent(e.time / 1000) for e in chart)
         assert all(e.kind == "Note" and e.end_time is None for e in chart)
         assert chart == generate_chart(analysis, name, PROFILES["balanced"], 0)
-        anchors = times
     assert any(e.hold for e in charts["extreme"])
     timings = onset_metrics(charts["extreme"], analysis)
     assert timings["vocal_alignment"] is None  # HPSS is not an independent vocal stem.
