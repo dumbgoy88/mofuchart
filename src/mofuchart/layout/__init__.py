@@ -1,42 +1,62 @@
-"""Place readable gestures in Project Heartbeat's 1920 × 1080 space."""
+"""Lay out targets as official Mega Mix+ charts do: one constant-speed path.
 
-from collections import deque
-from math import atan2, cos, degrees, hypot, log, pi, radians, sin
+Measured on 1,042 official charts (docs/research/mm_official_layout.md):
+
+- Consecutive targets are 192 px apart per beat of gap, on every tier and
+  tempo, and the jump from one phrase to the next keeps about that speed.
+- Steps are horizontal, a shallow (5:3) diagonal or vertical, so targets sit
+  on a 16 px grid.
+- A phrase (no rest of about one beat) is a straight, monotonic line. Turns,
+  new rows and reversals happen at rests.
+- Targets that share the screen are never crowded. Two targets at least one
+  beat apart that are visible together are almost never within 100 px.
+- Below Extreme, chords are wide horizontal pairs mirrored about the center.
+  On Extreme and above they are compact stacks next to the path.
+
+Each phrase is placed by scoring every combination of entry jump, heading
+and optional bend against those priors, with crowding as a hard constraint.
+"""
+
+from math import atan2, cos, degrees, hypot, log, pi, sin
 from random import Random
+
+import numpy as np
 
 from mofuchart.generate.models import Event
 from mofuchart.priors import HEATMAP
-from mofuchart.generate.rhythm import gesture_key
-
-
-def phrases(events: list[Event]):
-    """Split at rests of about one beat. Official formations run across vocal
-    breaths shorter than that, so a new direction starts only after a rest."""
-    start = 0
-    for i, (a, b) in enumerate(zip(events, events[1:]), 1):
-        if b.beat - a.beat >= .96:
-            yield start, events[start:i]
-            start = i
-    if events:
-        yield start, events[start:]
 
 MIN_X, MAX_X = 96, 1824
 MIN_Y, MAX_Y = 144, 912
+# Official p10 margins (288 / 216 px). Targets beyond them are uncommon.
+SOFT_X, SOFT_Y = (288, 1632), (216, 864)
 MIN_SEPARATION = 42
 VISUAL_WINDOW_MS = 750  # Legacy validation uses this minimum visibility overlap.
 APPROACH_DISTANCE = 1200
 APPROACH_AMPLITUDE = 500
 APPROACH_FREQUENCY = 2
-HEAT_WEIGHT = 1.6
+PX_PER_BEAT = 192.
+CROWD_PX = 100.
+GRID = 16
+REST = .96
 
-
-def step_distance(gap):
-    # Official Extreme medians: 48 / 96 / 144 / 192 / 419 px.
-    if gap >= 1.48:  # The official 1.5+ beat bin includes 1.5.
-        return 419.
-    if gap >= .96:
-        return 192.
-    return max(46., 192. * gap)
+# Unit headings per beat: horizontal, 5:3 diagonal, vertical (official
+# half-beat steps are (96, 0), (80, 48) and (0, 96)).
+HEADINGS = np.array([
+    (192, 0), (-192, 0),
+    (160, 96), (160, -96), (-160, 96), (-160, -96),
+    (0, 192), (0, -192),
+], dtype=float)
+HEADING_CLASS = np.array([0, 0, 1, 1, 1, 1, 2, 2])
+# Official half-beat steps by tier: horizontal / diagonal / vertical.
+VOCABULARY = ((.79, .18, .03), (.69, .25, .06), (.61, .30, .09), (.59, .33, .08), (.56, .38, .06))
+# Heading change across a rest of 1-2 beats: same / bend / cross / back.
+BOUNDARY = ((.60, .10, .03, .27), (.53, .13, .04, .30), (.40, .17, .07, .36),
+            (.38, .18, .07, .37), (.36, .18, .04, .42))
+# Share of four-plus-onset phrases that bend (official "curved" share, part
+# of which are rim bounces).
+BEND = (.10, .10, .15, .22, .28)
+JUMP_FACTORS = np.array([1., 1.25, 1.5, 2.])
+JUMP_COST = np.array([0., .45, 1.0, 2.0])
 
 
 def flight(event):
@@ -49,7 +69,7 @@ def moving_position(x, y, angle, remaining, visibility, distance=APPROACH_DISTAN
     phase = remaining / max(1, visibility)
     longitudinal = phase * distance
     lateral = sin(phase * pi * frequency) * amplitude / 12
-    c, s = cos(radians(angle)), sin(radians(angle))
+    c, s = cos(angle * pi / 180), sin(angle * pi / 180)
     return x + longitudinal * c - lateral * s, y + longitudinal * s + lateral * c
 
 
@@ -69,217 +89,282 @@ def path_conflict(a, b):
     return False
 
 
-def path_offsets(group, shape, orientation, mirror):
-    x = y = 0.
-    points = [(x, y, orientation)]
-    for i, (a, b) in enumerate(zip(group, group[1:])):
-        direction = orientation
-        # Official phrases open with a readable line (88% of first four-target
-        # windows). Curves and turns develop from the fourth target onward.
-        bend = max(0, i - 2) if len(group) > 4 else i
-        if shape == "arc":
-            direction += mirror * bend * .45
-        elif shape == "zigzag":
-            direction += mirror * (bend % 2) * .62 if bend else 0
-        elif shape in ("circle", "square"):
-            direction += mirror * i * (pi / 2 if shape == "square" else 2 * pi / max(5, len(group) - 1))
-        elif shape == "bend":
-            direction += mirror * (pi / 3 if i >= 3 else 0)
-        width = step_distance(b.beat - a.beat)
-        x += width * cos(direction)
-        y += width * sin(direction)
-        points.append((x, y, direction))
-    if len(points) > 1:
-        points[0] = (0., 0., points[1][2])
-    return points
+def phrases(events: list[Event]):
+    """Split at rests of about one beat, where official charts turn."""
+    start = 0
+    for i, (a, b) in enumerate(zip(events, events[1:]), 1):
+        if b.beat - a.beat >= REST:
+            yield start, events[start:i]
+            start = i
+    if events:
+        yield start, events[start:]
 
 
-def notes_at(group, curve, origin, bearing):
-    result = []
-    ox, oy = origin
-    for event, (x, y, angle) in zip(group, curve):
-        offsets = (-55, 55) if len(event.buttons) == 2 else (0,)
-        # Offset chords symmetrically along the flight direction, preserving
-        # the centroid and keeping the corresponding faces distinguishable.
-        result.append([
-            (event.time, round(ox + x + shift * cos(angle + pi / 2)), round(oy + y + shift * sin(angle + pi / 2)),
-             round(degrees(angle) + 90 * bearing, 1), flight(event))
-            for shift in offsets
-        ])
-    return result
+def step_distance(gap):
+    """Official spacing: 192 px per beat, capped for long rests."""
+    return PX_PER_BEAT * min(gap, 3.)
 
 
-def cost_of(rows, visible):
-    previous = list(visible)
-    overlaps = conflicts = 0
-    for row in rows:
-        for note in row:
-            t, x, y, _, f = note
-            if not (MIN_X <= x <= MAX_X and MIN_Y <= y <= MAX_Y):
-                return float("inf")
-            for other in reversed(previous):
-                if other[0] < t - max(f, VISUAL_WINDOW_MS):
-                    break
-                if hypot(x - other[1], y - other[2]) < MIN_SEPARATION:
-                    overlaps += 1
-                if t - other[0] <= 610 and path_conflict(note, other):
-                    conflicts += 1
-            previous.append(note)
-    return 110 * overlaps + 5 * conflicts
+def fold(values, low, high):
+    """Reflect coordinates into [low, high], like a target bouncing off the rim."""
+    span = high - low
+    t = np.mod(values - low, 2 * span)
+    return low + np.where(t <= span, t, 2 * span - t), np.floor((values - low) / span) != 0
 
 
-PEAK_HEAT = max(max(row) for row in HEATMAP)
+def turn_class(a, b):
+    """same / bend / cross / back for the angle between two headings."""
+    turn = abs((degrees(atan2(b[1], b[0]) - atan2(a[1], a[0])) + 180) % 360 - 180)
+    return 0 if turn <= 15 else 1 if turn <= 75 else 2 if turn <= 105 else 3
 
 
-def heat_cost(rows) -> float:
-    """Mean surprise of target positions under the official screen heatmap."""
-    total = count = 0
-    for row in rows:
-        for _, x, y, _, _ in row:
-            cell = HEATMAP[min(5, max(0, int(y // 180)))][min(9, max(0, int(x // 192)))]
-            total += log(PEAK_HEAT / max(.15, cell))
-            count += 1
-    return total / max(1, count)
+TURN_CLASS = np.array([[turn_class(a, b) for b in HEADINGS] for a in HEADINGS])
+CLASS_SIZE = np.array([[np.sum(TURN_CLASS[i] == c) for c in range(4)] for i in range(len(HEADINGS))])
+HEAT = np.array(HEATMAP, dtype=float)
+HEAT_COST = np.log(HEAT.max() / np.maximum(.15, HEAT))
 
 
-def choose_shape(group, rank, complexity, rng, avoid=None):
-    if len(group) < 4:
-        return "line"
-    if len(group) >= 5 and any(e.hold for e in group) and rng.random() < .018:
-        return rng.choice(("circle", "square"))
-    # Opening lines dominate official four-event windows (~88%). Bends can
-    # establish the first four targets on a line before turning out of it.
-    shapes = ("line", "arc", "zigzag", "bend")
-    # Curves start after the opening line, so a long phrase still reads as a
-    # line first. Official Extreme windows are ~68% line, 13% arc, 5% zigzag.
-    long = len(group) > 4
-    weights = [.52 if long else .84, (.26 if long else .13) * complexity,
-               ((.05 + .025 * rank) if long else .01 * rank) * complexity, .15 if long else 0]
-    if avoid in shapes and long:
-        weights[shapes.index(avoid)] = 0
-    return rng.choices(shapes, weights)[0]
+def neighbor_headings(h):
+    """Headings one vocabulary step away (31° or 59°) for a bend."""
+    angle = np.degrees(np.arctan2(HEADINGS[:, 1], HEADINGS[:, 0]))
+    base = angle[h]
+    turn = np.abs((angle - base + 180) % 360 - 180)
+    return [int(i) for i in np.flatnonzero((turn > 15) & (turn <= 62))]
 
 
-TRANSFORMS = (
-    lambda x, y, a: (x, y, a),               # same shape
-    lambda x, y, a: (-x, y, pi - a),         # mirrored left-right
-    lambda x, y, a: (x, -y, -a),             # mirrored top-bottom
-    lambda x, y, a: (-x, -y, a + pi),        # rotated half a turn
-)
+def shape_offsets(beats, rank, long):
+    """Relative point offsets for every (heading, bend) shape of a phrase.
+
+    Returns offsets (S, n, 2), heading index per shape, final heading per
+    shape and a prior cost per shape.
+    """
+    rel = np.asarray(beats) - beats[0]
+    vocab = np.asarray(VOCABULARY[rank])
+    shapes, first, last, costs = [], [], [], []
+    straight_cost = -log(1 - BEND[rank]) if long else 0.
+    gaps = np.diff(rel)
+    # Bend after the longest internal gap in the middle of the phrase.
+    pivot = None
+    if long and len(rel) >= 5:
+        inner = range(2, len(rel) - 2)
+        pivot = max(inner, key=lambda i: (round(gaps[i - 1], 2), -abs(i - len(rel) / 2)))
+    for h, heading in enumerate(HEADINGS):
+        cls_cost = -log(vocab[HEADING_CLASS[h]] / np.sum(HEADING_CLASS == HEADING_CLASS[h]))
+        shapes.append(rel[:, None] * heading)
+        first.append(h)
+        last.append(h)
+        costs.append(cls_cost + straight_cost)
+        if pivot is not None:
+            for g in neighbor_headings(h):
+                offsets = rel[:, None] * heading
+                turn = rel[pivot]
+                offsets[pivot:] = turn * heading + (rel[pivot:, None] - turn) * HEADINGS[g]
+                shapes.append(offsets)
+                first.append(h)
+                last.append(g)
+                costs.append(cls_cost - log(BEND[rank] / 4))
+    return np.array(shapes), np.array(first), np.array(last), np.array(costs)
 
 
-def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) -> None:
-    visible, forms, rhythm_forms, geometry = deque(), {}, {}, {}
-    previous_center = None
+def chord_partner(points, rank, heading):
+    """Second target of a two-face chord, for every candidate primary point."""
+    x, y = points[..., 0], points[..., 1]
+    if rank <= 2:
+        # Wide horizontal pair mirrored about the screen center.
+        mirror = 1920 - x
+        side = np.where(x < 960, 1, -1)
+        px = np.where(np.abs(mirror - x) >= 400, mirror, x + side * 480)
+        return np.stack([px, y], axis=-1)
+    # Compact stack beside the path, perpendicular to the heading.
+    hx, hy = heading[..., 0], heading[..., 1]
+    norm = np.maximum(1., np.hypot(hx, hy))
+    nx, ny = -hy / norm, hx / norm
+    # Point the partner toward the screen center so it stays inside.
+    flip = np.where((960 - x) * nx + (540 - y) * ny >= 0, 1., -1.)
+    return np.stack([x + flip * nx * 192, y + flip * ny * 192], axis=-1)
+
+
+def clearance(beat_gap):
+    """Minimum distance for two targets on screen together, by rhythm gap."""
+    return np.minimum(CROWD_PX, np.maximum(44., .75 * PX_PER_BEAT * np.abs(beat_gap)))
+
+
+def snap(points):
+    return np.round(points / GRID) * GRID
+
+
+def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 3) -> None:
+    """Assign positions and approach angles along one constant-speed path."""
+    visible: list[tuple[float, float, float, float]] = []  # time ms, x, y, beat
+    previous_point = None
+    previous_heading = None
     previous_beat = None
-    for _, gesture in phrases(events):
-        # Extremely long streams can exceed the screen at the official speed.
-        # Break them at the weakest nearby attack and lay out a new direction.
-        groups = []
-        while gesture:
-            split = next((i for i, note in enumerate(gesture) if note.beat - gesture[0].beat > 5.6), len(gesture))
-            if split < len(gesture):
-                split = min(range(max(1, split - 4), split + 1),
-                            key=lambda i: gesture[i].strength - .20 * (gesture[i].subdivision == 0))
-            groups.append(gesture[:split])
-            gesture = gesture[split:]
-        for part, group in enumerate(groups):
-            first = group[0]
-            while visible and visible[0][0] < first.time - max(2400, flight(first)):
-                visible.popleft()
-            key = gesture_key(group)
-            signature = key[-1]
-            spacing = step_distance(first.beat - previous_beat) if previous_beat is not None else None
-            best = (float("inf"), None, None, None)
-            # A repeated musical phrase (same section cluster, bar, phase and
-            # rhythm) reuses the earlier formation, often reflected or rotated.
-            memory = geometry.get(key)
-            # Equal-gap lines already match each other, so deliberate reuse is
-            # set below the official 64% (Extreme) measured reuse rate.
-            if memory is not None and len(group) >= 3 and rng.random() < (.75, .70, .55, .45, .40)[rank]:
-                curve, origin, _ = memory
-                order = [0, 1, 2, 3] if rng.random() < .25 else [1, 2, 3, 0]
-                for t in order:
-                    moved = [TRANSFORMS[t](x, y, a) for x, y, a in curve]
-                    starts = [origin] if t == 0 else []
-                    if previous_center is not None:
-                        starts += [(previous_center[0] + spacing * cos(angle), previous_center[1] + spacing * sin(angle))
-                                   for angle in (rng.uniform(-pi, pi) for _ in range(10))]
-                    else:
-                        starts += [(rng.uniform(380, 1540), rng.uniform(254, 802)) for _ in range(10)]
-                    for start in starts:
-                        rows = notes_at(group, moved, start, rng.choice((-1, 1)))
-                        cost = cost_of(rows, visible) + HEAT_WEIGHT * heat_cost(rows)
-                        if cost < best[0]:
-                            best = (cost, rows, curve, start)
-                    if best[0] < 2.3 + HEAT_WEIGHT * .6:
-                        break
-                if best[0] >= 2.3 + HEAT_WEIGHT * 1.2:
-                    best = (float("inf"), None, None, None)
-            if best[1] is None:
-                shape = forms.get(key) if rng.random() < .80 else None
-                if shape is None and len(signature) >= 4 and len(set(signature)) > 1 and rng.random() < .63:
-                    shape = rhythm_forms.get(signature)
-                # A repeat that is not reused on purpose gets a fresh shape.
-                shape = shape if memory is None else None
-                shape = shape or choose_shape(group, rank, complexity, rng, memory[2] if memory else None)
-                forms.setdefault(key, shape)
-                rhythm_forms.setdefault(signature, shape)
-                for attempt in range(42):
-                    orientation = rng.choice((0, pi, .20, pi - .20, -.20, pi + .20, pi/2, -pi/2, .48, pi + .48))
-                    actual_shape = shape if attempt < 32 else "line"
-                    if part and attempt < 24:
-                        # A long stream split for screen space continues its
-                        # heading, so the join reads as a bend, not a jump.
-                        orientation = heading + rng.choice((0, .25, -.25, .5, -.5, .8, -.8)) * (1 + attempt // 8)
-                        actual_shape = "line"
-                    curve = path_offsets(group, actual_shape, orientation, rng.choice((-1, 1)))
-                    if part and attempt < 24:
-                        origin = (previous_center[0] + spacing * cos(orientation),
-                                  previous_center[1] + spacing * sin(orientation))
-                    elif previous_center is None:
-                        origin = rng.uniform(380, 1540), rng.uniform(254, 802)
-                    else:
-                        angle = rng.uniform(-pi, pi)
-                        radius = spacing * rng.uniform(.84, 1.16) if attempt < 32 else spacing * rng.uniform(.6, 2.1)
-                        origin = previous_center[0] + radius * cos(angle), previous_center[1] + radius * sin(angle)
-                    bearing = rng.choice((-1, 1))
-                    rows = notes_at(group, curve, origin, bearing)
-                    # Among clear options, prefer where official charts put
-                    # targets: upper and lower bands, away from the rim.
-                    cost = cost_of(rows, visible) + HEAT_WEIGHT * heat_cost(rows)
-                    if cost < best[0]:
-                        best = (cost, rows, curve, origin)
-                    if cost < 2.3 + HEAT_WEIGHT * .45 and attempt >= 4:
-                        break
-            rows = best[1]
-            if rows is None or best[0] >= 110:
-                # Preserve readable targets even for an unusually long flight
-                # or a congested turn. Keep the selected local path if possible.
-                for x in (960, 480, 1440):
-                    for y in (530, 310, 760):
-                        for orientation in (0, pi, .36, pi + .36):
-                            curve = path_offsets(group, "line", orientation, 1)
-                            trial = notes_at(group, curve, (x, y), 1)
-                            cost = cost_of(trial, visible)
-                            if cost < best[0]:
-                                best = cost, trial, curve, (x, y)
-                rows = best[1]
-            if memory is None:
-                geometry[key] = (best[2], best[3], shape)
-            for event, row in zip(group, rows, strict=True):
-                event.positions = [(x, y) for _, x, y, _, _ in row]
-                event.angles = [angle for _, _, _, angle, _ in row]
-                visible.extend(row)
-            previous_center = (sum(x for x, _ in group[-1].positions) / len(group[-1].positions),
-                               sum(y for _, y in group[-1].positions) / len(group[-1].positions))
-            if len(group) > 1:
-                (ax, ay), (bx, by) = group[-2].positions[0], group[-1].positions[0]
-                heading = atan2(by - ay, bx - ax)
-            else:
-                heading = rng.uniform(-pi, pi)
-            previous_beat = group[-1].beat
+    for _, group in phrases(events):
+        beats = [e.beat for e in group]
+        times = np.array([e.time for e in group], dtype=float)
+        flights = np.array([flight(e) for e in group], dtype=float)
+        long = len(group) >= 4
+        offsets, first, last, shape_cost = shape_offsets(beats, rank, long)
+        # Entry jumps: from the previous phrase's last target, 192 px per beat
+        # of rest, in any vocabulary direction (stretched only if needed).
+        if previous_point is None or beats[0] - previous_beat >= 8:
+            # Opening phrase, or after a long break: start anywhere sensible.
+            xs = np.arange(384, 1537, 96)
+            ys = np.array([240, 336, 720, 816, 528])
+            starts = np.array([(x, y) for x in xs for y in ys], dtype=float)
+            start_cost = np.zeros(len(starts))
+            start_turn = None
+        else:
+            gap = beats[0] - previous_beat
+            length = step_distance(gap)
+            jumps = (HEADINGS[None, :, :] / PX_PER_BEAT * length * JUMP_FACTORS[:, None, None]).reshape(-1, 2)
+            starts = previous_point + jumps
+            start_cost = np.repeat(JUMP_COST, len(HEADINGS))
+            start_turn = previous_heading
+        starts = np.round(starts / 48) * 48
+        # Candidates: starts × shapes.
+        points = starts[:, None, None, :] + offsets[None, :, :, :]
+        C = points.shape[0] * points.shape[1]
+        points = points.reshape(C, len(group), 2)
+        shape_index = np.tile(np.arange(len(offsets)), len(starts))
+        start_index = np.repeat(np.arange(len(starts)), len(offsets))
+        cost = start_cost[start_index] + shape_cost[shape_index]
+        if start_turn is not None:
+            prior = np.asarray(BOUNDARY[rank])
+            classes = TURN_CLASS[start_turn][first[shape_index]]
+            cost += -np.log(prior[classes] / CLASS_SIZE[start_turn][classes])
+        # Rim bounces keep the path inside the playfield. They are allowed
+        # (official charts bounce long diagonals) but cost something.
+        fx, bx = fold(points[..., 0], MIN_X, MAX_X)
+        fy, by = fold(points[..., 1], MIN_Y, MAX_Y)
+        points = snap(np.stack([np.clip(fx, MIN_X, MAX_X), np.clip(fy, MIN_Y, MAX_Y)], axis=-1))
+        points[..., 0] = np.clip(points[..., 0], MIN_X, MAX_X)
+        points[..., 1] = np.clip(points[..., 1], MIN_Y, MAX_Y)
+        bounces = (bx | by).any(axis=1)
+        cost += np.where(bounces, (4., 4., 3., 1.6, 1.4)[rank], 0.)
+        # Chord partners join the candidate's targets for every check.
+        chord = [i for i, e in enumerate(group) if len(e.buttons) == 2]
+        heading_vec = HEADINGS[first[shape_index]]
+        all_points = [points]
+        all_times, all_beats = [times], [np.asarray(beats)]
+        for i in chord:
+            partner = snap(chord_partner(points[:, i, :], rank, heading_vec))
+            partner[..., 0] = np.clip(partner[..., 0], MIN_X, MAX_X)
+            partner[..., 1] = np.clip(partner[..., 1], MIN_Y, MAX_Y)
+            all_points.append(partner[:, None, :])
+            all_times.append(times[i:i + 1])
+            all_beats.append(np.asarray(beats[i:i + 1]))
+        stacked = np.concatenate(all_points, axis=1)
+        ptimes = np.concatenate(all_times)
+        pbeats = np.concatenate(all_beats)
+        pflight = np.concatenate([flights] + [flights[i:i + 1] for i in chord])
+        # Crowding against targets still on screen from earlier phrases. A
+        # pair at least a beat apart must keep 100 px; closer rhythm pairs
+        # keep most of their timed spacing (never under the 44 px overlap).
+        crowd = np.zeros(C)
+        near = np.zeros(C)
+        if visible:
+            v = np.array(visible)
+            # Target pairs visible together: the earlier one is still unhit
+            # when the later one spawns.
+            together = v[None, :, 0] > (ptimes - pflight)[:, None]
+            if together.any():
+                d = np.linalg.norm(stacked[:, :, None, :] - v[None, None, :, 1:3], axis=-1)
+                crowd += np.sum((d < clearance(pbeats[:, None] - v[None, :, 3])) & together[None], axis=(1, 2))
+                # Official phrase entries keep ~190 px or more from earlier
+                # phrases. The previous phrase's last target is the path itself.
+                mask = together & ((pbeats[:, None] - v[None, :, 3]) >= .99)
+                near += np.sum(np.clip((190 - d) / 90, 0, None) ** 2 * mask[None], axis=(1, 2))
+        # Crowding inside the phrase (after a bounce or bend) and around
+        # chord partners.
+        if stacked.shape[1] >= 2:
+            d = np.linalg.norm(stacked[:, :, None, :] - stacked[:, None, :, :], axis=-1)
+            spread = np.abs(pbeats[None, :] - pbeats[:, None])
+            pairs = np.triu(np.ones_like(spread, dtype=bool), 1)
+            crowd += np.sum((d < clearance(spread)) & pairs[None], axis=(1, 2))
+        cost += 60. * crowd + .8 * near
+        # Official targets favor the upper and lower bands and avoid the rim.
+        rows = np.clip((stacked[..., 1] // 180).astype(int), 0, 5)
+        cols = np.clip((stacked[..., 0] // 192).astype(int), 0, 9)
+        cost += .55 * HEAT_COST[rows, cols].mean(axis=1)
+        outside = ((stacked[..., 0] < SOFT_X[0]) | (stacked[..., 0] > SOFT_X[1])).sum(axis=1) \
+            + ((stacked[..., 1] < SOFT_Y[0]) | (stacked[..., 1] > SOFT_Y[1])).sum(axis=1)
+        cost += .7 * outside / stacked.shape[1]
+        cost += np.array([rng.random() for _ in range(C)]) * .7 * min(1.3, complexity)
+        order = np.argsort(cost)
+        best = int(order[0])
+        # Approach paths: among the best few, avoid targets flying through
+        # earlier unhit targets.
+        if visible:
+            shortlist = order[:6]
+            scores = []
+            for c in shortlist:
+                notes = approach_notes(group, stacked[c], chord, HEADINGS[first[shape_index[c]]])
+                conflicts = sum(path_conflict(n, o) for n in notes for o in recent_notes(visible, n))
+                scores.append(cost[c] + 1.5 * conflicts)
+            best = int(shortlist[int(np.argmin(scores))])
+        chosen = stacked[best]
+        heading = HEADINGS[first[shape_index[best]]]
+        end_heading = HEADINGS[last[shape_index[best]]]
+        apply(group, chosen, chord, heading, end_heading)
+        for e in group:
+            for (x, y) in e.positions:
+                visible.append((e.time, x, y, e.beat))
+        # Keep only targets that could still share the screen.
+        horizon = group[-1].time - 6 * group[-1].period
+        visible = [v for v in visible if v[0] >= horizon]
+        previous_point = np.array(group[-1].positions[0], dtype=float)
+        if len(group) > 1:
+            delta = np.array(group[-1].positions[0], dtype=float) - np.array(group[-2].positions[0], dtype=float)
+            previous_heading = nearest_heading(delta) if np.hypot(*delta) > 1 else int(last[shape_index[best]])
+        else:
+            previous_heading = int(last[shape_index[best]])
+        previous_beat = group[-1].beat
     place_chains(events)
+
+
+def nearest_heading(delta) -> int:
+    angle = atan2(delta[1], delta[0])
+    angles = np.arctan2(HEADINGS[:, 1], HEADINGS[:, 0])
+    return int(np.argmin(np.abs((angles - angle + pi) % (2 * pi) - pi)))
+
+
+def approach_angle(x, y, heading):
+    """Approach perpendicular to the path, from the nearer screen side."""
+    hx, hy = heading
+    norm = max(1., hypot(hx, hy))
+    nx, ny = -hy / norm, hx / norm
+    if (x - 960) * nx + (y - 540) * ny < 0:
+        nx, ny = -nx, -ny
+    return round(degrees(atan2(ny, nx)), 1)
+
+
+def approach_notes(group, points, chord, heading):
+    notes = []
+    for i, e in enumerate(group):
+        x, y = points[i]
+        notes.append((e.time, x, y, approach_angle(x, y, heading), flight(e)))
+    for k, i in enumerate(chord):
+        x, y = points[len(group) + k]
+        notes.append((group[i].time, x, y, approach_angle(x, y, heading), flight(group[i])))
+    return notes
+
+
+def recent_notes(visible, note):
+    t = note[0]
+    return [(vt, vx, vy, 0., note[4]) for vt, vx, vy, _ in visible if 0 < t - vt <= 610]
+
+
+def apply(group, points, chord, heading, end_heading):
+    partner_of = {i: len(group) + k for k, i in enumerate(chord)}
+    for i, e in enumerate(group):
+        x, y = (int(v) for v in points[i])
+        e.positions = [(x, y)]
+        e.angles = [approach_angle(x, y, heading if i < len(group) / 2 else end_heading)]
+        if i in partner_of:
+            px, py = (int(v) for v in points[partner_of[i]])
+            e.positions.append((px, py))
+            e.angles.append(approach_angle(px, py, heading))
 
 
 def place_chains(events):

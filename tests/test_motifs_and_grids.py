@@ -117,38 +117,6 @@ def test_repeated_sections_reuse_rhythm_shape_and_related_buttons():
     assert [round(e.beat - 16, 3) for e in first] == [round(e.beat - 48, 3) for e in second]
 
 
-def test_layout_reuses_geometry_for_repeated_phrases():
-    def chorus(section, start_beat):
-        events = []
-        for bar, offsets in enumerate(((0, .5, 1, 1.5, 2), (0, .5, 1, 2, 2.5, 3))):
-            for o in offsets:
-                beat = start_beat + 4 * bar + o
-                events.append(Event(round(500 * beat), o % 1, 0., (1, bar), round(o * 12), section, .9, 0., .5,
-                                    buttons=(3,), beat=beat))
-        return events
-
-    def offsets(group):
-        x0, y0 = group[0].positions[0]
-        return [(x - x0, y - y0) for x, y in (e.positions[0] for e in group)]
-
-    transforms = []
-    for seed in range(16):
-        events = chorus(0, 0) + chorus(1, 32)
-        place(events, Random(seed), 1., 3)
-        first, second = offsets(events[:5]), offsets(events[11:16])
-        for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-            if all(abs(sx * a - c) <= 2 and abs(sy * b - d) <= 2 for (a, b), (c, d) in zip(first, second)):
-                transforms.append((sx, sy))
-                break
-        else:
-            transforms.append(None)
-        # Shape matching tolerates scale, rotation and reflection.
-        assert matching_shape(events[:5], events[11:16]) or transforms[-1] is None
-    reused = [t for t in transforms if t]
-    assert 4 <= len(reused) < len(transforms)  # Frequent, not mechanical.
-    assert any(t != (1, 1) for t in reused)  # Mirrored or rotated, not only copied.
-
-
 def test_slides_never_share_time_with_faces_or_sit_in_syllable_runs():
     attacks = []
     for bar in range(24):

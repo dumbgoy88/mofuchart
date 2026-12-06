@@ -51,7 +51,7 @@ def test_spacing_is_timed_and_bounds_are_preserved():
     place(pattern, Random(14), 1.)
     points = np.array([e.positions[0] for e in pattern])
     distances = np.linalg.norm(np.diff(points, axis=0), axis=1)
-    assert np.allclose(distances, [48, 96, 144, 192, 419], rtol=.17)
+    assert np.allclose(distances, [48, 96, 144, 192, 384], rtol=.17)
     assert MIN_X <= points[:, 0].min() <= points[:, 0].max() <= MAX_X
     assert MIN_Y <= points[:, 1].min() <= points[:, 1].max() <= MAX_Y
 
