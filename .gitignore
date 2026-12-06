@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+.cache/
+cache/
+output/
+*.egg-info/
+.pytest_cache/
+# never commit copyrighted audio/video
+*.opus
+*.flac
+*.mp3
+*.ogg
+*.wav
+*.m4a
+*.webm
+*.mp4
+!tests/fixtures/**/*.wav
