@@ -19,6 +19,8 @@ The CLI generates a native Project Heartbeat song folder with five independently
 
 Note totals count serialized targets. Hard's console doubles add 30 input presses over its target count. The report measures 99.7–100% of selected attacks within 45 ms of the chart grid and 40–52% alignment with the vocal-onset proxy.
 
+The same acceptance folder was converted into **EXPERIMENTAL** formats. The `megamix/` package contains five DSCs for PV ID 9500. The `ppd/` package contains four difficulties in one score and Extra Extreme in a companion score. Neither package was installed in a game. Real chart parsing and local round-trip checks passed. Client loading and live play remain unverified.
+
 ## Verification and limits
 
 - 12 synthetic tests pass. They cover constant and changing tempo, beat placement within ±20 ms on the click fixtures, silent regions, syncopation, pitch, cache reuse, deterministic generation, export, injected validation errors, installation, uninstall, CPU-separation fallback, and Steam VDF parsing.

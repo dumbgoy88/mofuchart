@@ -75,6 +75,7 @@ def inspect_chart(chart: dict, duration: float, name: str, result: Validation) -
             error(f"missing timing_points on {layer_name}")
             continue
         previous = -1
+        chain_head = None
         for note in layer["timing_points"]:
             if not isinstance(note, dict):
                 error("timing point must be an object")
@@ -86,14 +87,21 @@ def inspect_chart(chart: dict, duration: float, name: str, result: Validation) -
             if time < previous:
                 error(f"timing points out of order on {layer_name}")
             previous = time
-            if type(button) is not int or NOTE_LAYERS.get(button) != layer_name.removesuffix("2") or kind not in (
+            is_piece = button in (6, 7)
+            head_button = button - 2 if is_piece else button
+            if type(button) is not int or NOTE_LAYERS.get(head_button) != layer_name.removesuffix("2") or kind not in (
                 "Note", "DoubleNote", "SustainNote",
             ) or (button >= 4 and kind != "Note"):
                 error(f"unsupported note type or layer at {time} ms")
                 continue
-            if (time, button) in seen_inputs:
+            if is_piece and (chain_head is None or chain_head >= time):
+                error(f"orphan chain piece at {time} ms")
+            if button in (4, 5):
+                chain_head = time
+            if not is_piece and (time, button) in seen_inputs:
                 error(f"duplicate input at {time} ms")
-            seen_inputs.add((time, button))
+            if not is_piece:
+                seen_inputs.add((time, button))
             if kind == "SustainNote":
                 end = note.get("end_time")
                 if type(end) is not int or end <= time or end >= duration * 1000:
@@ -113,7 +121,8 @@ def inspect_chart(chart: dict, duration: float, name: str, result: Validation) -
             x, y = map(float, match.groups()) if match else (-1.0, -1.0)
             if not (0 <= x <= 1920 and 0 <= y <= 1080):
                 error(f"out-of-bounds position at {time} ms")
-            notes.append((time, x, y, button, kind, note.get("end_time")))
+            if not is_piece:
+                notes.append((time, x, y, button, kind, note.get("end_time")))
     if not notes:
         result.warnings.append(f"{name}: no notes")
         return

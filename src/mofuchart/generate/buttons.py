@@ -1,76 +1,226 @@
-"""Translate pitch into phrase-level button patterns and accent inputs."""
+"""Author melodic button words, optional holds, accented chords and slides."""
 
-from bisect import insort
+from bisect import bisect_left, bisect_right, insort
+from collections import Counter
 from math import log2
 from random import Random
 
 from mofuchart.analysis.models import Analysis
-from mofuchart.difficulty import Difficulty, peak_count
+from mofuchart.difficulty import Difficulty, JACK_MS, peak_count
+from mofuchart.priors import PRIORS
 from mofuchart.profiles import Profile
 
 from .models import Event
+from .rhythm import gesture_key, gestures
 
-BUTTONS = (0, 3, 2, 1)
+# Adjacent pairs on the controller diamond, covering 80% of official two-face chords.
+BUTTON_RING = (0, 3, 2, 1)
+
+
+def sustain_duration(event, analysis):
+    start = event.time / 1000
+    pitch = analysis.melody_at(start + .11)
+    if not pitch:
+        return 0.
+    # Use the originating instrument through the sustain, even if the vocalist
+    # drops below the activity threshold on a held syllable.
+    pitches = analysis.pitch if analysis.is_vocal(start + .085) or not analysis.melody_pitch else analysis.melody_pitch
+    in_tune = end = 0.
+    for offset in range(120, min(1750, round((analysis.duration - start) * 1000)), 35):
+        seconds = start + offset / 1000
+        value = pitches[analysis.frame(seconds)]
+        if not value or abs(log2(value / pitch)) > .093 or analysis.is_silent(seconds):
+            if offset - end > 85:
+                break
+            continue
+        end = offset
+        in_tune += 35
+    return end if in_tune >= end * .69 else 0.
+
+
+def choose_mechanics(events, analysis, difficulty, profile, rng):
+    rank = difficulty.rank
+    prior = PRIORS[rank]
+    n = len(events)
+    times = [e.time for e in events]
+    sustain = [sustain_duration(e, analysis) for e in events]
+    # A practical window can contain other actions. The serialization carries
+    # no release timestamp for the arcade hold bonus.
+    scores = [
+        duration / 950 + .20 * (e.pitch is not None) + .14 * e.vocal + rng.random() * .18
+        for e, duration in zip(events, sustain)
+    ]
+    hold_until = {}
+    last_holds = []
+    for i in sorted(range(n), key=scores.__getitem__, reverse=True):
+        if len(hold_until) >= round(prior.holds * profile.holds * n):
+            break
+        e = events[i]
+        if sustain[i] < max(390, 1.0 * e.period) or any(abs(e.time - t) < 610 for t in last_holds):
+            continue
+        end = e.time + round(sustain[i])
+        if not profile.arcade_holds:
+            end = min(end, times[i + 1] - 90 if i + 1 < n else end)
+            if end - e.time < 390:
+                continue
+            e.kind, e.end_time = "SustainNote", end
+        else:
+            e.hold = True
+            # Ask the word author to leave room for the bonus while the melody
+            # sustains, extending to at least 2.5 beats when the chart permits.
+            end = min(e.time + 1900, max(end, e.time + round(2.5 * e.period)))
+        hold_until[i] = end
+        last_holds.append(e.time)
+
+    slide_scores = []
+    for i, e in enumerate(events):
+        seconds = e.time / 1000
+        span = max(.16, e.period / 1000)
+        brightness = analysis.brightness
+        sweep = abs(brightness[analysis.frame(seconds + span)] - brightness[analysis.frame(seconds - .09)]) if brightness else 0.
+        before, after = analysis.melody_at(seconds - .06), analysis.melody_at(seconds + span * .65)
+        glide = min(1., abs(log2(after / before)) * 2.5) if before and after else 0.
+        swell = max(0., analysis.intensity[analysis.frame(seconds + span * .50)]
+                    - analysis.intensity[analysis.frame(seconds - .09)])
+        score = 2.6 * sweep + .8 * swell + .52 * glide + .18 * e.pitch_change + .24 * e.accent
+        score -= .27 * e.vocal + .13 * (e.subdivision in (.25, .75))
+        slide_scores.append(score + rng.random() * .15)
+    slide_times = []
+    chains = 0
+    for i in sorted(range(n), key=slide_scores.__getitem__, reverse=True):
+        if len(slide_times) >= round(prior.slides * profile.slides * n):
+            break
+        e = events[i]
+        if i in hold_until or slide_scores[i] < .30 or any(abs(e.time - t) < 670 for t in slide_times):
+            continue
+        if any(abs(e.time - t) < 750 for t in last_holds) and (rank < 3 or rng.random() < .55):
+            continue
+        # Chains can pass other actions on the timeline but never extend into
+        # another slide. Leave space for the hand to return to the face buttons.
+        next_silence = next((a * 1000 for a, _ in analysis.silence if a * 1000 > e.time), analysis.duration * 1000)
+        if (chains < round(prior.chains * profile.slides * n) and slide_scores[i] > .48
+                and next_silence - e.time > e.period * 1.2):
+            e.chain_beats = rng.choices((.5, 1., 1.5, 2.), (1, 6, 2, .3))[0]
+            e.chain_beats = min(e.chain_beats, .125 * int((next_silence - e.time - 80) / (.125 * e.period)))
+            chains += 1
+        e.buttons = (4 if (e.pitch and i and events[i-1].pitch and e.pitch < events[i-1].pitch) else 5,)
+        slide_times.append(e.time)
+
+    for e, t in zip(events, times):
+        if e.chain_beats:
+            following = min((s for s in slide_times if s > t), default=analysis.duration * 1000)
+            e.chain_beats = max(0., min(e.chain_beats, .125 * int((following - t - 70) / (.125 * e.period))))
+
+    chord_indexes = set()
+    accent_order = sorted(range(n), key=lambda i: (
+        1.0 * events[i].accent + .54 * (events[i].subdivision == 0)
+        + .28 * (events[i].phase == 0) + .25 * events[i].strength + rng.random() * .50
+    ), reverse=True)
+    for i in accent_order:
+        if len(chord_indexes) >= round(prior.chords * profile.multi_notes * n):
+            break
+        e = events[i]
+        if e.buttons[0] >= 4 or i in hold_until:
+            continue
+        if any(abs(e.time - events[j].time) < (220 if rank > 2 else 340) for j in chord_indexes):
+            continue
+        local = times[bisect_right(times, e.time - 1000):bisect_left(times, e.time + 1000)]
+        if peak_count(local + [e.time], 1000) > difficulty.peak or peak_count(local + [e.time], 500) > difficulty.burst:
+            continue
+        insort(times, e.time)
+        if not profile.arcade_holds and rank == 2:
+            e.kind = "DoubleNote"
+        chord_indexes.add(i)
+    return hold_until, chord_indexes
+
+
+def author_word(group, prior, rank, complexity, rng, remembered):
+    if remembered and rng.random() < .67:
+        return remembered
+    changes = [0.]
+    for a, b in zip(group, group[1:]):
+        pitch_change = min(1.5, abs(log2(b.pitch / a.pitch)) * 5) if a.pitch and b.pitch else 0.
+        changes.append(pitch_change + .44 * b.pitch_change + .11 * b.vocal)
+    switches = [False] * len(group)
+    for start in range(0, len(group), 4):
+        length = min(4, len(group) - start)
+        if length == 4:
+            weights = prior.words
+            word = rng.choices(("AAAA", "AABB", "ABAB", "other"), weights)[0]
+            if word == "other":
+                # Prefer a new face on a melodic boundary. Never force a switch
+                # on every syllable or short note.
+                edges = sorted(range(1, 4), key=lambda i: changes[start + i] + rng.random() * .8, reverse=True)
+                for i in edges[:rng.choices((1, 2, 3), (4, 5, 1))[0]]:
+                    switches[start + i] = True
+            else:
+                for i in range(1, 4):
+                    switches[start + i] = word[i] != word[i - 1]
+        else:
+            for i in range(start + 1, start + length):
+                rate = prior.switch * (.70 + .53 * min(1.8, changes[i])) * min(1.3, complexity)
+                switches[i] = rng.random() < rate
+        if start:
+            switches[start] = rng.random() < prior.switch * .84
+    return switches
 
 
 def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficulty, profile: Profile, rng: Random):
-    motif_buttons = {}
-    button = 0
-    past_pitch = None
-    bar = None
-    note_times = [event.time for event in events]
-    for index, event in enumerate(events):
-        frame = analysis.frame(event.time / 1000 + 0.046)
-        pitch = analysis.pitch[frame]
-        easy_count = min(4, 2 + difficulty.rank)
-        motif_phase = event.motif, event.phase
-        if motif_phase in motif_buttons and rng.random() < 0.92:
-            button = motif_buttons[motif_phase]
-        elif bar != event.bar_start:
-            button = (button + rng.choice((-1, 0, 1))) % easy_count
-        elif pitch and past_pitch:
-            interval = 12 * log2(pitch / past_pitch)
-            if abs(interval) >= 0.8:
-                stride = 2 if abs(interval) > 5 and rng.random() < (0.22 * difficulty.rank * profile.complexity) else 1
-                button = (button + (stride if interval > 0 else -stride)) % easy_count
-        elif event.strength > 0.68 and event.subdivision == 0 and rng.random() < 0.15 * difficulty.rank:
-            button = (button + 1) % easy_count
-        motif_buttons.setdefault(motif_phase, button)
-        event.buttons = (BUTTONS[button],)
-        past_pitch = pitch
-        bar = event.bar_start
-
-        following = events[index + 1].time if index + 1 < len(events) else round(analysis.duration * 1000)
-        gap = following - event.time
-        if pitch and event.vocal > 0.23 and gap >= 390 and rng.random() < 0.46 * profile.holds:
-            end = min(following - 105, event.time + 850)
-            stable_end = event.time
-            for time in range(event.time + 90, end + 1, 30):
-                next_pitch = analysis.pitch[analysis.frame(time / 1000)]
-                if not next_pitch or abs(log2(next_pitch / pitch)) > 0.12 or analysis.is_silent(time / 1000):
-                    break
-                stable_end = time
-            if stable_end - event.time >= 240:
-                if profile.arcade_holds:
-                    event.hold = True
-                else:
-                    event.kind = "SustainNote"
-                    event.end_time = stable_end
+    rank = difficulty.rank
+    prior = PRIORS[rank]
+    hold_until, chords = choose_mechanics(events, analysis, difficulty, profile, rng)
+    words, used = {}, Counter()
+    last_hit = [-10_000] * 4
+    held = [-10_000] * 4
+    matches = switches = 0
+    previous = previous_pitch = None
+    contour = rng.choice((-1, 1))
+    for start, group in gestures(events):
+        key = gesture_key(group)
+        word = author_word(group, prior, rank, profile.complexity, rng, words.get(key))
+        words.setdefault(key, word)
+        for index, e in enumerate(group, start):
+            if e.buttons[0] >= 4:
+                previous = previous_pitch = None
                 continue
-        if difficulty.rank >= 3 and event.strength >= 0.66 and event.phase % 12 == 0:
-            if rng.random() < 0.11 * profile.slides and gap >= difficulty.min_gap_ms + 25:
-                event.buttons = (rng.choice((4, 5)),)
-                continue
-        if difficulty.rank < 2 or event.strength < 0.60 or event.phase % 12:
-            continue
-        probability = (0, 0, .10, .20, .30)[difficulty.rank]
-        if rng.random() >= probability * profile.multi_notes:
-            continue
-        local = [time for time in note_times if abs(time - event.time) < 1000] + [event.time]
-        if peak_count(local, 1000) > difficulty.peak or peak_count(local, 500) > difficulty.burst:
-            continue
-        if difficulty.rank == 2 and not profile.arcade_holds:
-            event.kind = "DoubleNote"
-        else:
-            event.buttons += (BUTTONS[(button + rng.choice((1, -1))) % len(BUTTONS)],)
-        insort(note_times, event.time)
+            slot = index - start
+            desired = word[slot]
+            deficit = prior.switch - switches / max(1, matches)
+            if slot == 0:
+                pitch_motion = abs(log2(e.pitch / previous_pitch)) * 4 if e.pitch and previous_pitch else 0.
+                desired = rng.random() < max(.025, prior.switch * (.76 + min(.42, pitch_motion)) + 1.9 * deficit)
+            weights = []
+            for button in range(4):
+                palette = prior.faces[button] * len(events)
+                score = 1.6 * log2(max(.005, prior.faces[button]) * 4)
+                score += max(-4., min(3., (palette - used[button] * len(events) / max(1, index)) / max(1., .12 * len(events))))
+                score += rng.uniform(0, 1.05)
+                if previous is not None and (button != previous) != desired:
+                    score -= 7.
+                if (previous is not None and e.pitch and previous_pitch and button != previous
+                        and abs(log2(e.pitch / previous_pitch)) > .08):
+                    step = contour if e.pitch > previous_pitch else -contour
+                    if button == BUTTON_RING[(BUTTON_RING.index(previous) + step) % 4]:
+                        score += .95
+                if e.time < held[button]:
+                    score -= 5.5 if rank >= 2 else 1.8
+                if e.time - last_hit[button] < JACK_MS[rank]:
+                    score -= 100.
+                weights.append(score)
+            button = max(range(4), key=weights.__getitem__)
+            e.buttons = (button,)
+            if index in hold_until:
+                held[button] = hold_until[index]
+            if index in chords and e.kind == "Note":
+                step = rng.choice((-1, 1)) if rng.random() < .80 else 2
+                neighbor = BUTTON_RING[(BUTTON_RING.index(button) + step) % 4]
+                if e.time >= held[neighbor] and e.time - last_hit[neighbor] >= JACK_MS[rank]:
+                    e.buttons += (neighbor,)
+            used.update(e.buttons)
+            for face in e.buttons:
+                last_hit[face] = e.time
+            if previous is not None and len(e.buttons) == 1:
+                switches += button != previous
+                matches += 1
+            previous = button if len(e.buttons) == 1 else None
+            previous_pitch = e.pitch

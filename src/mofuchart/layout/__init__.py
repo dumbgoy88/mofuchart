@@ -1,68 +1,221 @@
-"""Lay out targets in readable, repeating phrase formations."""
+"""Place readable gestures in Project Heartbeat's 1920 × 1080 space."""
 
 from collections import deque
-from math import atan2, cos, degrees, hypot, pi, sin
+from math import atan2, cos, degrees, hypot, pi, radians, sin
 from random import Random
 
 from mofuchart.generate.models import Event
+from mofuchart.generate.rhythm import gesture_key, gestures
 
-MIN_X, MAX_X = 210, 1710
-MIN_Y, MAX_Y = 175, 905
-MIN_SEPARATION = 105
-VISUAL_WINDOW_MS = 750
-
-
-def position(form: int, phase: float, direction: int, x: int, y: int):
-    horizontal = direction * (phase - .5)
-    if form == 0:
-        return x + horizontal * 1230, y
-    if form == 1:
-        return x, y + horizontal * 575
-    if form == 2:
-        return x + horizontal * 1060, y + horizontal * 470
-    if form == 3:
-        theta = pi * (0.15 + 0.70 * phase)
-        return x + direction * 600 * cos(theta), y + 335 - 475 * sin(theta)
-    if form == 4:
-        theta = phase * 2 * pi - pi / 2
-        return x + direction * 455 * cos(theta), y + 300 * sin(theta)
-    return x + horizontal * 1150, y + (115 if int(phase * 8) % 2 else -115)
+MIN_X, MAX_X = 96, 1824
+MIN_Y, MAX_Y = 144, 912
+MIN_SEPARATION = 42
+VISUAL_WINDOW_MS = 750  # Legacy validation uses this minimum visibility overlap.
+APPROACH_DISTANCE = 1200
+APPROACH_AMPLITUDE = 500
+APPROACH_FREQUENCY = 2
 
 
-def place(events: list[Event], rng: Random, complexity: float) -> None:
-    used = deque()
-    motifs = {}
-    fallback = [(x, y) for y in range(MIN_Y, MAX_Y + 1, 115) for x in range(MIN_X, MAX_X + 1, 115)]
-    groups = {}
-    for event in events:
-        groups.setdefault(event.bar_start, []).append(event)
-    for group in groups.values():
-        first, last = group[0].time, group[-1].time
-        motif = group[0].motif
-        if motif not in motifs:
-            forms = (0, 0, 2, 3, 1) if complexity < 0.95 else (0, 2, 3, 4, 5, 1)
-            motifs[motif] = (rng.choice(forms), rng.choice((-1, 1)), rng.randint(840, 1080), rng.randint(415, 670))
-        form, direction, cx, cy = motifs[motif]
-        for event in group:
-            while used and event.time - used[0][0] >= VISUAL_WINDOW_MS:
-                used.popleft()
-            phase = (event.time - first) / (last - first) if last > first else 0.5
-            x, y = position(form, phase, direction, cx, cy)
-            for i, _ in enumerate(event.buttons):
-                target = (round(x), round(y + (140 * i)))
-                tx = max(MIN_X, min(MAX_X, target[0]))
-                ty = max(MIN_Y, min(MAX_Y, target[1]))
-                selected = (tx, ty)
-                if any(hypot(tx - px, ty - py) < MIN_SEPARATION for _, px, py in used):
-                    selected = min(
-                        ((fx, fy) for fx, fy in fallback
-                         if all(hypot(fx - px, fy - py) >= MIN_SEPARATION for _, px, py in used)),
-                        key=lambda point: hypot(point[0] - tx, point[1] - ty),
-                    )
-                used.append((event.time, *selected))
-                event.positions.append(selected)
-                before = position(form, phase - 0.01, direction, cx, cy)
-                after = position(form, phase + 0.01, direction, cx, cy)
-                tangent = degrees(atan2(after[1] - before[1], after[0] - before[0]))
-                # Let the moving note enter from the nearest vertical edge of the pattern.
-                event.angles.append(round(tangent + (90 if selected[1] > 540 else -90), 1))
+def step_distance(gap):
+    # Official Extreme medians: 48 / 96 / 144 / 192 / 419 px.
+    if gap > 1.50:
+        return 419.
+    if gap >= .96:
+        return 192.
+    return max(46., 192. * gap)
+
+
+def flight(event):
+    return round(4 * event.period)
+
+
+def moving_position(x, y, angle, remaining, visibility, distance=APPROACH_DISTANCE,
+                    amplitude=APPROACH_AMPLITUDE, frequency=APPROACH_FREQUENCY):
+    # HBUtils.calculate_note_sine. 0° in PH points right in canvas coordinates.
+    phase = remaining / max(1, visibility)
+    longitudinal = phase * distance
+    lateral = sin(phase * pi * frequency) * amplitude / 12
+    c, s = cos(radians(angle)), sin(radians(angle))
+    return x + longitudinal * c - lateral * s, y + longitudinal * s + lateral * c
+
+
+def path_conflict(a, b):
+    """Sample simultaneous incoming targets near their judgement windows."""
+    ta, xa, ya, aa, fa = a[:5]
+    tb, xb, yb, ab, fb = b[:5]
+    before = min(ta, tb)
+    for lookback in (0, 75, 150, 250):
+        d1, d2 = ta - before + lookback, tb - before + lookback
+        if d1 > fa or d2 > fb:
+            continue
+        p = moving_position(xa, ya, aa, d1, fa, *a[5:])
+        q = moving_position(xb, yb, ab, d2, fb, *b[5:])
+        if hypot(p[0] - q[0], p[1] - q[1]) < 32 and 0 <= p[0] <= 1920 and 0 <= p[1] <= 1080:
+            return True
+    return False
+
+
+def path_offsets(group, shape, orientation, mirror):
+    x = y = 0.
+    points = [(x, y, orientation)]
+    for i, (a, b) in enumerate(zip(group, group[1:])):
+        direction = orientation
+        if shape == "arc":
+            direction += mirror * (i - (len(group) - 2) / 2) * .30
+        elif shape == "zigzag":
+            direction += mirror * (-1) ** i * .39
+        elif shape in ("circle", "square"):
+            direction += mirror * i * (pi / 2 if shape == "square" else 2 * pi / max(5, len(group) - 1))
+        elif shape == "bend":
+            direction += mirror * (pi / 3 if i >= 3 else 0)
+        width = step_distance(b.beat - a.beat)
+        x += width * cos(direction)
+        y += width * sin(direction)
+        points.append((x, y, direction))
+    if len(points) > 1:
+        points[0] = (0., 0., points[1][2])
+    return points
+
+
+def notes_at(group, curve, origin, bearing):
+    result = []
+    ox, oy = origin
+    for event, (x, y, angle) in zip(group, curve):
+        offsets = (-55, 55) if len(event.buttons) == 2 else (0,)
+        # Offset chords symmetrically along the flight direction, preserving
+        # the centroid and keeping the corresponding faces distinguishable.
+        result.append([
+            (event.time, round(ox + x + shift * cos(angle + pi / 2)), round(oy + y + shift * sin(angle + pi / 2)),
+             round(degrees(angle) + 90 * bearing, 1), flight(event))
+            for shift in offsets
+        ])
+    return result
+
+
+def cost_of(rows, visible):
+    previous = list(visible)
+    overlaps = conflicts = 0
+    for row in rows:
+        for note in row:
+            t, x, y, _, f = note
+            if not (MIN_X <= x <= MAX_X and MIN_Y <= y <= MAX_Y):
+                return float("inf")
+            for other in reversed(previous):
+                if other[0] < t - max(f, VISUAL_WINDOW_MS):
+                    break
+                if hypot(x - other[1], y - other[2]) < MIN_SEPARATION:
+                    overlaps += 1
+                if t - other[0] <= 610 and path_conflict(note, other):
+                    conflicts += 1
+            previous.append(note)
+    return 110 * overlaps + 5 * conflicts
+
+
+def choose_shape(group, rank, complexity, rng):
+    if len(group) < 4:
+        return "line"
+    if len(group) >= 5 and any(e.hold for e in group) and rng.random() < .018:
+        return rng.choice(("circle", "square"))
+    # Opening lines dominate official four-event windows (~88%). Bends can
+    # establish the first four targets on a line before turning out of it.
+    shapes = ("line", "arc", "zigzag", "bend")
+    weights = (.69, .09 * complexity, (.035 + .012 * rank) * complexity, .19 if len(group) > 4 else 0)
+    return rng.choices(shapes, weights)[0]
+
+
+def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) -> None:
+    visible, forms, rhythm_forms = deque(), {}, {}
+    previous_center = None
+    previous_beat = None
+    for _, gesture in gestures(events):
+        # Extremely long streams can exceed the screen at the official speed.
+        # Break them at the weakest nearby attack and lay out a new direction.
+        groups = []
+        while gesture:
+            split = next((i for i, note in enumerate(gesture) if note.beat - gesture[0].beat > 5.6), len(gesture))
+            if split < len(gesture):
+                split = min(range(max(1, split - 4), split + 1),
+                            key=lambda i: gesture[i].strength - .20 * (gesture[i].subdivision == 0))
+            groups.append(gesture[:split])
+            gesture = gesture[split:]
+        for group in groups:
+            first = group[0]
+            while visible and visible[0][0] < first.time - max(2400, flight(first)):
+                visible.popleft()
+            key = gesture_key(group)
+            signature = key[-1]
+            shape = forms.get(key) if rng.random() < .80 else None
+            if shape is None and len(signature) >= 4 and len(set(signature)) > 1 and rng.random() < .63:
+                shape = rhythm_forms.get(signature)
+            shape = shape or choose_shape(group, rank, complexity, rng)
+            forms.setdefault(key, shape)
+            rhythm_forms.setdefault(signature, shape)
+            spacing = step_distance(first.beat - previous_beat) if previous_beat is not None else None
+            best = (float("inf"), None)
+            for attempt in range(42):
+                orientation = rng.choice((0, pi, .20, pi - .20, -.20, pi + .20, pi/2, -pi/2, .48, pi + .48))
+                actual_shape = shape if attempt < 32 else "line"
+                curve = path_offsets(group, actual_shape, orientation, rng.choice((-1, 1)))
+                if previous_center is None:
+                    origin = rng.uniform(380, 1540), rng.uniform(254, 802)
+                else:
+                    angle = rng.uniform(-pi, pi)
+                    radius = spacing * rng.uniform(.84, 1.16) if attempt < 32 else spacing * rng.uniform(.6, 2.1)
+                    origin = previous_center[0] + radius * cos(angle), previous_center[1] + radius * sin(angle)
+                bearing = rng.choice((-1, 1))
+                rows = notes_at(group, curve, origin, bearing)
+                cost = cost_of(rows, visible)
+                # Prefer central areas when more than one option is clear.
+                cost += .000006 * ((origin[0] - 960) ** 2 + (origin[1] - 534) ** 2)
+                if cost < best[0]:
+                    best = (cost, rows)
+                if cost < 2.3 and attempt >= 2:
+                    break
+            rows = best[1]
+            if rows is None or best[0] >= 110:
+                # Preserve readable targets even for an unusually long flight
+                # or a congested turn. Keep the selected local path if possible.
+                for x in (960, 480, 1440):
+                    for y in (530, 310, 760):
+                        for orientation in (0, pi, .36, pi + .36):
+                            curve = path_offsets(group, "line", orientation, 1)
+                            trial = notes_at(group, curve, (x, y), 1)
+                            cost = cost_of(trial, visible)
+                            if cost < best[0]:
+                                best = cost, trial
+                rows = best[1]
+            for event, row in zip(group, rows, strict=True):
+                event.positions = [(x, y) for _, x, y, _, _ in row]
+                event.angles = [angle for _, _, _, angle, _ in row]
+                visible.extend(row)
+            previous_center = (sum(x for x, _ in group[-1].positions) / len(group[-1].positions),
+                               sum(y for _, y in group[-1].positions) / len(group[-1].positions))
+            previous_beat = group[-1].beat
+    place_chains(events)
+
+
+def place_chains(events):
+    for e in events:
+        if e.chain_beats <= 0:
+            continue
+        x, y = e.positions[0]
+        pieces = round(e.chain_beats * 8)
+        direction = -1 if e.buttons[0] == 4 else 1
+        nearby = [other for other in events if other is not e
+                  and abs(other.time - e.time) < max(flight(e), flight(other)) + e.period * e.chain_beats]
+        best = (float("inf"), [])
+        for slope in (0, -.22, .22, -.58, .58, -1., 1.):
+            chain = [
+                (e.time + round(e.period * i / 8), round(x + direction * i * 29), round(y + slope * i * 29))
+                for i in range(1, pieces + 1)
+            ]
+            if any(not (MIN_X <= cx <= MAX_X and MIN_Y <= cy <= MAX_Y) for _, cx, cy in chain):
+                continue
+            score = sum(abs(t - other.time) <= flight(other) and hypot(cx - nx, cy - ny) < 32
+                        for t, cx, cy in chain for other in nearby for nx, ny in other.positions)
+            if score < best[0]:
+                best = score, chain
+            if score == 0:
+                break
+        if best[0] == 0:
+            e.chain = best[1]

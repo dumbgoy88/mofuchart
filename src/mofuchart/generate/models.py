@@ -18,3 +18,11 @@ class Event:
     hold: bool = False
     positions: list[tuple[int, int]] = field(default_factory=list)
     angles: list[float] = field(default_factory=list)
+    beat: float = 0.
+    period: float = 500.
+    pitch: float | None = None
+    pitch_change: float = 0.
+    accent: float = 0.
+    gesture_start: bool = False
+    chain_beats: float = 0.
+    chain: list[tuple[int, int, int]] = field(default_factory=list)

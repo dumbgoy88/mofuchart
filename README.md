@@ -41,4 +41,26 @@ The eight styles set the default weights for vocal emphasis, instrumental emphas
 
 Install copies a validated song into Project Heartbeat's `editor_songs` directory. Use `--data-dir` if the game uses a custom content directory. Installation requires `--force` when a folder already exists. Uninstall uses a manifest and preserves files that were added or edited after install.
 
+## Experimental Mega Mix+ and PPD exports
+
+```sh
+uv run mofuchart generate 'track.flac' --format megamix
+uv run mofuchart generate 'track.flac' --format ppd
+uv run mofuchart export ./output/SONG_ID --format megamix --out ./exports/megamix
+uv run mofuchart export ./output/SONG_ID --format ppd --out ./exports/ppd
+```
+
+Both **EXPERIMENTAL** converters read local Project Heartbeat song folders, including editor-saved changes. With `generate`, look for the converted package inside the generated PH folder. Both package formats have been checked against reference files. Client loading and playback still need verification.
+
+Mega Mix+ writes an audio-only DivaModLoader package under `megamix/mods/`. The exporter checks the detected installation for PV ID collisions and prints the chosen ID. Use `--pv-id` to select a different ID or `--game-dir` to select a particular installation. In stock FT, console doubles become taps and timed sustains become arcade holds.
+
+```sh
+uv run mofuchart install ./exports/megamix --format megamix --yes
+uv run mofuchart uninstall MofuChart-PV9500 --format megamix --yes
+```
+
+Use the actual mod ID printed by export for uninstall. The installer refuses existing mod folders and PV IDs. Uninstall removes unchanged installed files and preserves local edits.
+
+PPD writes score folders containing `data.ini`, difficulty-named `.ppd` files and `movie.ogg`. These folders go under PPD's configured songs directory. When a song has both Extreme and Extra Extreme, the export includes a second score folder whose Extreme slot contains Extra Extreme.
+
 See [TESTING.md](TESTING.md) for checks and [FORMAT_RESEARCH.md](FORMAT_RESEARCH.md) for the verified file format.

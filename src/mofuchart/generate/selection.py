@@ -1,0 +1,48 @@
+"""Compare profile arrangements while keeping the winning rhythm ladder intact."""
+
+from dataclasses import replace
+
+from mofuchart.difficulty import DIFFICULTIES, estimate_stars
+from mofuchart.evaluate import evaluate_chart
+from mofuchart.profiles import PROFILES
+from mofuchart.report import chart_metrics
+
+from . import generate_charts
+
+CANDIDATE_STYLES = ("balanced", "classic-diva", "arcade", "vocal-focus", "melody-focus",
+                    "percussion-focus", "denpa-chaos", "technical")
+
+
+def select_arrangement(analysis, names, seed, weights, style):
+    if style != "auto":
+        return (
+            generate_charts(analysis, names, replace(PROFILES[style], **weights), seed), style, {}, {},
+        )
+    if "extreme" not in names or analysis.duration < 24:
+        return generate_charts(analysis, names, replace(PROFILES["balanced"], **weights), seed), "balanced", {}, {}
+    comparison, bundles = {}, {}
+    for candidate in CANDIDATE_STYLES:
+        profile = replace(PROFILES[candidate], **weights)
+        charts = generate_charts(analysis, names, profile, seed)
+        extreme = charts["extreme"]
+        rating = estimate_stars(extreme, analysis.duration, DIFFICULTIES["extreme"])
+        metrics = chart_metrics(extreme, analysis, rating)
+        evaluation = evaluate_chart(extreme, analysis.duration, "extreme", analysis.sections)
+        # Compare the full ladder, with emphasis on the Extreme candidate.
+        # Audio alignment breaks close style matches, informed by the real stems.
+        overall = [evaluation["officialness"] if name == "extreme" else
+                   evaluate_chart(events, analysis.duration, name, analysis.sections)["officialness"]
+                   for name, events in charts.items()]
+        score = (.58 * evaluation["officialness"] + .20 * sum(overall) / len(overall)
+                 + 9 * (metrics["vocal_alignment"] or metrics["raw_onset_alignment"] or 0)
+                 + 5 * (metrics["vocal_coverage"] or 0)
+                 + 8 * (metrics["raw_onset_alignment"] or 0)
+                 - 4 * max(0, 8 - rating, rating - 9))
+        comparison[candidate] = {
+            **metrics, "evaluation": evaluation, "selection_score": round(score, 4), "selected": False,
+            "file": f"candidates/extreme_{candidate}.json",
+        }
+        bundles[candidate] = charts
+    chosen = max(comparison, key=lambda candidate: comparison[candidate]["selection_score"])
+    comparison[chosen]["selected"] = True
+    return bundles[chosen], chosen, comparison, {name: b["extreme"] for name, b in bundles.items()}

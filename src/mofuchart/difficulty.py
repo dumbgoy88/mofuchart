@@ -1,9 +1,9 @@
-"""Physical limits and star anchors from the local Workshop reference set."""
+"""Difficulty budgets and the Mega Mix+ corpus star model."""
 
 from collections import deque
 from dataclasses import dataclass
 
-import numpy as np
+from .priors import PRIORS
 
 
 @dataclass(frozen=True)
@@ -18,12 +18,13 @@ class Difficulty:
 
 
 DIFFICULTIES = {
-    "easy": Difficulty(0, (0,), 0.94, 330, 3, 2, 2.5),
-    "normal": Difficulty(1, (0, .5), 1.67, 220, 5, 3, 4.5),
-    "hard": Difficulty(2, (0, .25, .5, .75), 2.55, 132, 8, 4, 6.5),
-    "extreme": Difficulty(3, (0, .25, .5, .75), 3.24, 94, 11, 6, 8.5),
-    "extra extreme": Difficulty(4, (0, .25, 1/3, .5, 2/3, .75), 3.88, 82, 13, 7, 9.5),
+    "easy": Difficulty(0, (0, .5), PRIORS[0].nps, 220, 4, 3, 2.5),
+    "normal": Difficulty(1, (0, .5), PRIORS[1].nps, 155, 6, 4, 4.5),
+    "hard": Difficulty(2, (0, .25, 1/3, .5, 2/3, .75), PRIORS[2].nps, 105, 8, 5, 6.5),
+    "extreme": Difficulty(3, (0, .25, 1/3, .5, 2/3, .75), PRIORS[3].nps, 76, 11, 6, 8.5),
+    "extra extreme": Difficulty(4, (0, .25, 1/3, .5, 2/3, .75), PRIORS[4].nps, 76, 13, 7, 9.5),
 }
+JACK_MS = (185, 145, 123, 103, 98)
 
 
 def peak_count(times_ms: list[int], window_ms: int) -> int:
@@ -37,18 +38,35 @@ def peak_count(times_ms: list[int], window_ms: int) -> int:
     return peak
 
 
-def estimate_stars(events, duration: float, difficulty: Difficulty) -> float:
+def single_face(event):
+    return event.buttons[0] if len(event.buttons) == 1 and event.buttons[0] < 4 else None
+
+
+def button_change_rate(events) -> float:
+    pairs = [(a, b) for a, b in zip(map(single_face, events), map(single_face, events[1:]))
+             if a is not None and b is not None]
+    return sum(a != b for a, b in pairs) / max(1, len(pairs))
+
+
+def star_prediction(events, duration: float) -> float:
     if not events:
-        return 1.0
-    nps = sum(len(event.buttons) for event in events) / duration
-    peak = peak_count([event.time for event in events for _ in range(2 if event.kind == "DoubleNote" else len(event.buttons))], 1000)
-    special = np.mean([len(e.buttons) > 1 or e.kind != "Note" or e.hold or e.buttons[0] >= 4 for e in events])
-    offbeat = np.mean([event.subdivision != 0 for event in events])
-    shifts = [np.hypot(a.positions[0][0] - b.positions[0][0], a.positions[0][1] - b.positions[0][1])
-              for a, b in zip(events, events[1:]) if b.time - a.time < 400]
-    reading = float(np.mean(shifts)) / 500 if shifts else 0
-    # The anchors encode difficulty-specific subdivision and input constraints.
-    score = difficulty.star_anchor + 0.94 * (nps - difficulty.target_nps)
-    score += 0.06 * (peak - (3, 5, 8, 10, 12)[difficulty.rank])
-    score += 0.8 * (special - 0.06) + 0.24 * (offbeat - difficulty.rank * 0.12) + 0.16 * (reading - 0.4)
-    return float(np.clip(round(score * 2) / 2, 1, 10))
+        return 1.
+    times = [event.time for event in events]
+    n = len(times)
+    # Exact fitted coefficients, official.star_regression in mm_official_stats.json.
+    return (
+        .03739275 + 1.35081478 * n / duration
+        + .04305901 * peak_count(times, 2000) / 2
+        + .10756583 * peak_count(times, 4000) / 4
+        + .74550443 * sum(e.subdivision != 0 for e in events) / n
+        + 1.18534886 * sum(e.subdivision in (.25, .75) for e in events) / n
+        - .66200269 * sum(e.subdivision in (1/3, 2/3) for e in events) / n
+        + 2.57240599 * sum(len(e.buttons) > 1 or e.kind == "DoubleNote" for e in events) / n
+        + 9.93468139 * sum(e.hold or e.end_time is not None for e in events) / n
+        + 1.37671704 * sum(e.buttons[0] in (4, 5) for e in events) / n
+        + 3.17725281 * button_change_rate(events)
+    )
+
+
+def estimate_stars(events, duration: float, difficulty: Difficulty) -> float:
+    return max(1., min(10., round(2 * star_prediction(events, duration)) / 2))
