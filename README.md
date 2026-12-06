@@ -60,7 +60,7 @@ uv run mofuchart generate --help
 
 After installing the optional extra, add `--extra demucs` to `uv run` so it retains the extra. You can also use `.venv/bin/mofuchart` directly.
 
-Outputs go in `output/<title>-<audio-hash>/`. Use `--out` to choose the parent directory and `--force` to regenerate an existing output. Each song has `quality.md` and `quality.json`. To set a constant grid manually, use `--bpm 135 --offset 120`, where the offset is the first downbeat in milliseconds. `analyze --json` prints the cached analysis, with any overrides applied.
+Outputs go in `output/<title>-<audio-hash>/`. Use `--out` to choose the parent directory and `--force` to regenerate an existing output. Each song has `quality.md` and `quality.json`, plus `listen/<difficulty>.txt` text grids that place every bar's notes next to voice activity and raw vocal and drum attacks. To set a constant grid manually, use `--bpm 135 --offset 120`, where the offset is the first downbeat in milliseconds. `analyze --json` prints the cached analysis, with any overrides applied.
 
 ```sh
 uv run mofuchart generate 'track.flac' --difficulty hard,extra-extreme --style vocal-focus --density 0.9 --seed 42
