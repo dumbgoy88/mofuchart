@@ -978,9 +978,17 @@ class MainWindow(QMainWindow):
             self.set_status("Validation complete · See Export & report.")
 
     def edits_saved(self):
-        self.set_status("Chart edits saved · Previous chart and song JSON kept as .bak files.")
+        result = backend.check_export(self.document.folder)
+        if result.valid:
+            self.set_status("Chart edits saved · Previous chart and song JSON kept as .bak files.")
+        else:
+            self.set_status(
+                f"Saved, but validation found {len(result.errors)} problem(s), so Install will refuse · "
+                f"{result.errors[0]}"
+            )
+            self.mascot.set_state("sad")
         self.read_report()
-        self.show_validation(backend.check_export(self.document.folder))
+        self.show_validation(result)
 
     def browse_library(self):
         path = QFileDialog.getExistingDirectory(self, "Choose Project Heartbeat data folder", self.data_root.text())

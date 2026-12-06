@@ -21,6 +21,7 @@ from mofuchart.gui import backend
 from mofuchart.gui.chart import Chart
 from mofuchart.gui.playtest import Judge, rate
 from mofuchart.gui.window import MainWindow
+from mofuchart.validate import Validation, inspect_chart
 from test_gui import app, wait_for, window  # noqa: F401  (shared fixtures)
 from test_pipeline import write_clicks
 
@@ -165,6 +166,23 @@ def test_auto_weights_only_override_what_moved(window):
     assert backend.overrides("console", window.options().weights) == {}
 
 
+def stays_valid(path, duration, name, edits):
+    """Whether a list of chart operations leaves a copy of the chart valid."""
+    trial = Chart(path)
+    try:
+        for operation in edits:
+            operation(trial)
+    except ValueError:
+        return False
+    result = Validation()
+    inspect_chart(trial.data, duration / 1000, name, result)
+    return result.valid
+
+
+def at(chart, slot):
+    return next(note for note in chart.notes if note.slot == slot)
+
+
 def write_song(path):
     """Thirty seconds of clicks and a two-note melody with a quiet break."""
     write_clicks(path, np.arange(.12, 30, .5), 30, melody=True, silence=(13, 14.5))
@@ -236,15 +254,38 @@ def test_full_studio_workflow(window, tmp_path, monkeypatch):
     # Preview renders, then move, add, delete, and retime through the widgets.
     preview.difficulty.setCurrentIndex(preview.difficulty.findData("hard"))
     chart = document.charts["hard"]
-    inputs = [note for note in chart.notes if not note.piece]
-    moved, deleted, retimed = inputs[2], inputs[8], inputs[14]
+    # Pick edits that leave the chart valid, whatever the engine charted.
+    inputs = [note for note in chart.notes if not note.piece and note.button < 4]
+    duration = preview.data.duration
+    moved, delta = next(
+        (note, (dx, dy)) for note in inputs[2:]
+        for dx, dy in ((40, 30), (-40, -30), (60, -60), (-60, 60), (0, 90), (90, 0))
+        if 100 < note.x + dx < 1800 and 100 < note.y + dy < 950 and stays_valid(
+            chart.path, duration, "hard",
+            [lambda trial, s=note.slot, x=note.x + dx, y=note.y + dy: trial.move(at(trial, s), x, y)],
+        )
+    )
+    deleted = next(note for note in inputs[8:] if note is not moved)
+    grid = preview.subdivisions()
+    retimed, direction = next(
+        (note, key) for note in inputs[14:] if note not in (moved, deleted)
+        for step, key in ((1, Qt.Key.Key_BracketRight), (-1, Qt.Key.Key_BracketLeft))
+        for target in [
+            next((t for t in grid if t > note.time), None) if step > 0
+            else next((t for t in reversed(grid) if t < note.time), None)
+        ]
+        if target is not None and stays_valid(
+            chart.path, duration, "hard",
+            [lambda trial, s=note.slot, t=target: trial.retime(at(trial, s), t, duration)],
+        )
+    )
     generated = slots(chart)
     preview.seek(moved.time)
     assert not render(preview.field).isNull()
     field = preview.field
 
     start = field.mapFromScene(moved.x, moved.y)
-    target = field.mapFromScene(moved.x + 40, moved.y + 30)
+    target = field.mapFromScene(moved.x + delta[0], moved.y + delta[1])
     QTest.mousePress(field.viewport(), Qt.MouseButton.LeftButton, pos=start)
     assert field.selected is moved
     QTest.mouseMove(field.viewport(), target)
@@ -261,12 +302,8 @@ def test_full_studio_workflow(window, tmp_path, monkeypatch):
     preview.seek(retimed.time)
     field.selected = retimed
     old_slot = retimed.slot
-    before = retimed.time
-    for key in (Qt.Key.Key_BracketRight, Qt.Key.Key_BracketLeft):
-        QTest.keyClick(field, key)
-        if retimed.time != before:
-            break
-    assert retimed.time != before, window.status.text()
+    QTest.keyClick(field, direction)
+    assert retimed.slot != old_slot, window.status.text()
 
     # Add a slide with the arrow key in a clear spot near the end.
     preview.seek(preview.data.duration - 250)
@@ -326,6 +363,21 @@ def test_full_studio_workflow(window, tmp_path, monkeypatch):
         window.status.text()
     preview.revert_button.click()
     assert not window.document.dirty
+
+    # Stacking two targets saves, but says that the chart no longer validates.
+    chart = window.document.charts["easy"]
+    first, second = [note for note in chart.notes if not note.piece][:2]
+    second.raw["time"] = first.time + 300
+    chart.sort_notes()
+    chart.move(second, first.x, first.y)
+    preview.dirty_changed()
+    preview.save_button.click()
+    assert "validation found" in window.status.text(), window.status.text()
+    assert "overlapping targets" in window.validation.toPlainText()
+    for name in ("easy.json", "song.json"):
+        (folder / f"{name}.bak").replace(folder / name)
+    window.reload_document()
+    assert backend.check_export(folder).valid
 
     # Choose another Extreme candidate as the default.
     style = window.candidate_table.item(1, 1).text()
