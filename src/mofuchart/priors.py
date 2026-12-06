@@ -49,3 +49,15 @@ GAP_LABELS = ("sixteenth", "ternary", "eighth", "dotted eighth", "quarter", "lon
 
 # p90 average onsets per second by tier (official.chart_metrics bands).
 NPS_P90 = (1.85, 2.49, 3.33, 3.82, 3.92)
+
+# Share of official targets per 180 px row × 192 px column of the 1920 × 1080
+# editor canvas, all tiers pooled (mm_official_stats.md, spatial grammar).
+# Upper and lower bands carry the most targets; the PV's center band less.
+HEATMAP = (
+    (0., 0., 0., 0., 0., 0., 0., 0., 0., 0.),
+    (0., 2.1, 2.8, 4.2, 4.3, 4.5, 4.2, 2.9, 2.0, .2),
+    (.1, 1.7, 2.2, 2.8, 2.2, 2.4, 2.8, 2.2, 1.7, .2),
+    (0., 1.6, 2.4, 3.2, 3.0, 3.1, 3.3, 2.5, 1.6, .2),
+    (0., 2.2, 3.3, 5.0, 5.6, 5.8, 5.3, 3.6, 2.4, .3),
+    (0., 0., 0., 0., 0., 0., 0., 0., 0., 0.),
+)

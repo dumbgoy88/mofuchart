@@ -37,7 +37,20 @@ def close_to(sorted_times, time, window=.050):
     return i < len(sorted_times) and sorted_times[i] <= time + window + 1e-9
 
 
+def nearest_error(attacks, time):
+    i = bisect_left(attacks, time)
+    return min((abs(time - a) for a in attacks[max(0, i - 1):i + 1]), default=float("inf"))
+
+
 def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
+    """Measure how well each charted note is explained by the audio.
+
+    Every candidate slot exists only near a detected attack, so a plain
+    "within 50 ms of any attack" rate is close to 100% by construction. The
+    informative measures are the error against the stem that motivated each
+    note, the share of notes with no attack of that stem nearby (ghost
+    notes), and notes credited to the voice where no voice is active.
+    """
     chart = [e.time / 1000 for e in events]
     stems = {name: sorted(t for t, _ in values) for name, values in analysis.stem_onsets.items()}
     mix = sorted(on.time for on in analysis.onsets)
@@ -48,10 +61,37 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
         name: round(sum(close_to(attacks, t) for t in chart) / len(chart), 4)
         for name, attacks in {"mix": mix, **stems}.items()
     } if chart else {}
+    # A pitch-step note is motivated by a voiced note change. It counts as
+    # supported when the vocal or mix stem also has an attack there.
+    reference = {"mix": mix, "pitch": sorted(set(mix).union(stems.get("vocals", [])))}
+    errors, by_source = [], {}
+    for e, t in zip(events, chart):
+        attacks = stems.get(e.source) or reference.get(e.source) or mix
+        error = nearest_error(attacks, t)
+        errors.append(error)
+        by_source.setdefault(e.source, []).append(error)
+    errors = np.asarray(errors)
+    sung_sources = [e for e in events if e.source in ("vocals", "pitch")]
+    sections = analysis.sections
+    edges = [(s.start, s.end) for s in sections if s.label in ("intro", "outro")]
     return {
         "window_ms": 50,
         "raw_onset_alignment": round(sum(close_to(all_attacks, t) for t in chart) / len(chart), 4) if chart else None,
         "stem_alignment": stem_alignment,
+        "source_error_median_ms": round(1000 * float(np.median(errors)), 2) if chart else None,
+        "source_error_p90_ms": round(1000 * float(np.percentile(errors, 90)), 2) if chart else None,
+        "ghost_fraction": round(float(np.mean(errors > .050)), 4) if chart else None,
+        "ghost_any_stem_fraction": (
+            round(sum(not close_to(all_attacks, t) for t in chart) / len(chart), 4) if chart else None),
+        "sources": {
+            name: {"notes": len(values), "median_error_ms": round(1000 * float(np.median(values)), 2),
+                   "ghosts": int(sum(v > .050 for v in values))}
+            for name, values in sorted(by_source.items())
+        },
+        "notes_in_silence": sum(analysis.is_silent(t) for t in chart),
+        "voice_gating_errors": sum(not analysis.is_vocal(e.time / 1000 + .045) and not analysis.is_vocal(e.time / 1000)
+                                   for e in sung_sources),
+        "intro_outro_voice_notes": sum(any(a <= e.time / 1000 < b for a, b in edges) for e in sung_sources),
         "vocal_activity_fraction": round(float(np.mean(np.asarray(analysis.vocal_activity) >= .16)), 4),
         "vocal_region_onsets": len(singing),
         "vocal_alignment": (
@@ -70,11 +110,7 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
 def median_error(chart, attacks):
     if not chart or not attacks:
         return None
-    errors = []
-    for t in chart:
-        i = bisect_left(attacks, t)
-        errors.append(min(abs(t - a) for a in attacks[max(0, i-1):i+1]))
-    return round(1000 * float(np.median(errors)), 2)
+    return round(1000 * float(np.median([nearest_error(attacks, t) for t in chart])), 2)
 
 
 def centroid(e):
@@ -117,7 +153,7 @@ def matching_shape(a, b):
 def playability(events, rank, motion=None):
     bad = Counter(impossible_combos=0, fast_jacks=0, short_intervals=0, target_overlaps=0,
                   approach_conflicts=0, outside_style_bounds=0, sustain_conflicts=0, burst_violations=0,
-                  chain_target_overlaps=0)
+                  chain_target_overlaps=0, face_during_chain=0, fast_alternations=0)
     last_face = {}
     sustain_end = {}
     visible = []
@@ -159,6 +195,24 @@ def playability(events, rank, motion=None):
                 abs(t - ot) <= vision and hypot(x - ox, y - oy) < 32
                 for ot, ox, oy, _, vision, *_ in visible if ot != event.time
             )
+    # A chain occupies the thumb that plays the face buttons. Official charts
+    # never put a face hit on the same timestamp as a new slide action.
+    for event in events:
+        if not event.chain:
+            continue
+        end = event.chain[-1][0]
+        bad["face_during_chain"] += sum(
+            1 for other in events if event.time < other.time <= end + 20 and any(b < 4 for b in other.buttons))
+    # Below Extreme, sixteenth figures of three or more hits stay on one face.
+    if rank <= 2:
+        run = []
+        for event in events:
+            if run and event.beat - run[-1].beat > .30:
+                run = []
+            run.append(event)
+            faces = [single_face(e) for e in run]
+            if len(run) >= 3 and (None in faces or len(set(faces)) > 1) and event is run[-1]:
+                bad["fast_alternations"] += 1
     rules = list(DIFFICULTIES.values())[rank]
     bad["burst_violations"] = (int(peak_count(event_times, 1000) > rules.peak)
                                + int(peak_count(event_times, 500) > rules.burst))
@@ -198,24 +252,60 @@ def summarize_gestures(events, gaps):
     return groups, words, forms, opening, (eligible, repeats, shapes, exact_buttons)
 
 
+def word_pattern(buttons):
+    letters = {}
+    return tuple(letters.setdefault(b, len(letters)) for b in buttons)
+
+
 def repeated_sections(events, sections):
-    groups = {}
+    """Compare each later occurrence of a section cluster with its first occurrence.
+
+    Notes are keyed by their offset from the section start in twelfths of the
+    local beat. A later phrase (split at ~1 beat rests) is matched when at
+    least four of its notes have the same offsets in the first occurrence.
+    Shape reuse allows translation, scaling, rotation and reflection.
+    "Related" buttons keep the same pattern of repeats and changes (for
+    example ○○×× and △△□□) and "exact" buttons are identical.
+    """
+    first = {}
     results = []
     for section in sections:
         in_section = [e for e in events if section.start <= e.time / 1000 < section.end]
         if not in_section:
             continue
-        # Match charted rhythms against elapsed time normalized to each
-        # occurrence's local beat period at its start (steady-tempo sections).
         period = in_section[0].period
         phases = {round((e.time - 1000 * section.start) / period * 12): e for e in in_section}
-        before = groups.setdefault(section.cluster, phases)
+        before = first.setdefault(section.cluster, phases)
         if before is phases:
             continue
         keys = sorted(before.keys() & phases.keys())
+        horizon = min(max(before), max(phases))
+        compared = {k for k in phases if k <= horizon} | {k for k in before if k <= horizon}
+        matched = shapes = exact = related = 0
+        ordered = sorted(phases.items())
+        start = 0
+        for i in range(1, len(ordered) + 1):
+            if i < len(ordered) and (ordered[i][1].beat - ordered[i - 1][1].beat) < .96:
+                continue
+            phrase = [(k, e) for k, e in ordered[start:i] if k in before]
+            start = i
+            if len(phrase) < 4 or any(len(e.positions) == 0 for _, e in phrase):
+                continue
+            old = [before[k] for k, _ in phrase]
+            new = [e for _, e in phrase]
+            matched += 1
+            shapes += matching_shape(old, new)
+            exact += all(a.buttons == b.buttons for a, b in zip(old, new))
+            related += word_pattern([a.buttons for a in old]) == word_pattern([b.buttons for b in new])
+        pairs = list(zip(keys, keys[1:]))
+        agreement = sum((before[a].buttons == before[b].buttons) == (phases[a].buttons == phases[b].buttons)
+                        for a, b in pairs)
         results.append({
             "cluster": section.cluster, "start_sec": section.start,
-            "rhythm_jaccard": round(len(keys) / len(before.keys() | phases.keys()), 4),
+            "button_relation_agreement": round(agreement / len(pairs), 4) if pairs else None,
+            "relation_pairs": len(pairs), "relation_agreements": agreement,
+            "rhythm_jaccard": round(len(keys) / max(1, len(compared)), 4),
+            "matched_phrases": matched, "shape_reuse": shapes, "exact_buttons": exact, "related_buttons": related,
             "exact_button_fraction": round(sum(before[k].buttons == phases[k].buttons for k in keys) / len(keys), 4)
             if keys else None,
         })
@@ -323,8 +413,10 @@ def evaluate_chart(events: list[Event], duration: float, name: str, sections=(),
                 (0., .581, .627, .806, .804)[rank], .28, weight=min(.65, len(hold_windows) / 15))
 
     checks = playability(events, rank, motion)
+    repeats_by_section = repeated_sections(events, sections)
     unsafe = sum(checks[key] for key in ("impossible_combos", "fast_jacks", "short_intervals",
-                                         "sustain_conflicts", "burst_violations"))
+                                         "sustain_conflicts", "burst_violations", "face_during_chain",
+                                         "fast_alternations"))
     readability_loss = 3 * checks["target_overlaps"] + checks["approach_conflicts"] + checks["chain_target_overlaps"]
     penalty = 4 * unsafe / max(25, n) + 4 * (readability_loss + checks["outside_style_bounds"]) / max(25, n)
     distance = sum(m["distance"] * m["weight"] for m in metrics.values()) / sum(m["weight"] for m in metrics.values())
@@ -335,7 +427,16 @@ def evaluate_chart(events: list[Event], duration: float, name: str, sections=(),
             "onsets": n, "holds": hold_count, "chords": chord_count, "slides": slide_count, "chains": chain_count,
             "star_prediction": round(star_prediction(events, duration), 3),
             "repeat_matches": repeats, "repeat_shapes": shapes, "repeat_exact_buttons": exact_buttons,
-            "repeated_sections": repeated_sections(events, sections), **measured,
+            "repeated_sections": repeats_by_section,
+            "section_repeat_phrases": sum(r["matched_phrases"] for r in repeats_by_section),
+            "section_repeat_shapes": sum(r["shape_reuse"] for r in repeats_by_section),
+            "section_repeat_exact_buttons": sum(r["exact_buttons"] for r in repeats_by_section),
+            "section_repeat_related_buttons": sum(r["related_buttons"] for r in repeats_by_section),
+            "section_repeat_relation_agreement": (
+                round(sum(r["relation_agreements"] for r in repeats_by_section)
+                      / sum(r["relation_pairs"] for r in repeats_by_section), 4)
+                if sum(r["relation_pairs"] for r in repeats_by_section) else None),
+            **measured,
         },
     }
 

@@ -34,9 +34,9 @@ def select_arrangement(analysis, names, seed, weights, style):
                    evaluate_chart(events, analysis.duration, name, analysis.sections)["officialness"]
                    for name, events in charts.items()]
         score = (.58 * evaluation["officialness"] + .20 * sum(overall) / len(overall)
-                 + 9 * (metrics["vocal_alignment"] or metrics["raw_onset_alignment"] or 0)
+                 + 9 * (metrics["vocal_alignment"] or 1 - (metrics["ghost_fraction"] or 0))
                  + 5 * (metrics["vocal_coverage"] or 0)
-                 + 8 * (metrics["raw_onset_alignment"] or 0)
+                 + 8 * (1 - (metrics["ghost_fraction"] or 0))
                  - 4 * max(0, 8 - rating, rating - 9))
         comparison[candidate] = {
             **metrics, "evaluation": evaluation, "selection_score": round(score, 4), "selected": False,

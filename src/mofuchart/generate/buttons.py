@@ -170,6 +170,8 @@ def choose_mechanics(events, analysis, difficulty, profile, rng):
         e = events[i]
         if e.buttons[0] >= 4 or i in hold_until:
             continue
+        if rank <= 2 and i and e.beat - events[i - 1].beat < .30:
+            continue  # Hard sixteenth figures stay a single face to the end.
         if any(abs(e.time - events[j].time) < (220 if rank > 2 else 340) for j in chord_indexes):
             continue
         local = times[bisect_right(times, e.time - 1000):bisect_left(times, e.time + 1000)]
@@ -190,11 +192,15 @@ def author_word(group, prior, rank, complexity, rng, remembered):
         pitch_change = min(1.5, abs(log2(b.pitch / a.pitch)) * 5) if a.pitch and b.pitch else 0.
         changes.append(pitch_change + .44 * b.pitch_change + .11 * b.vocal)
     switches = [False] * len(group)
+    returns = [None] * len(group)
     for start in range(0, len(group), 4):
         length = min(4, len(group) - start)
         if length == 4:
             weights = prior.words
             word = rng.choices(("AAAA", "AABB", "ABAB", "other"), weights)[0]
+            if word == "ABAB":
+                # The third and fourth hits return to the first two faces.
+                returns[start + 2], returns[start + 3] = start, start + 1
             if word == "other":
                 # Prefer a new face on a melodic boundary. Never force a switch
                 # on every syllable or short note.
@@ -210,7 +216,7 @@ def author_word(group, prior, rank, complexity, rng, remembered):
                 switches[i] = rng.random() < rate
         if start:
             switches[start] = rng.random() < prior.switch * .84
-    return switches
+    return switches, returns
 
 
 def repeat_mapping(rank, rng):
@@ -225,7 +231,10 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
     rank = difficulty.rank
     prior = PRIORS[rank]
     hold_until, chords = choose_mechanics(events, analysis, difficulty, profile, rng)
-    words, faces, used = {}, {}, Counter()
+    words, used = {}, Counter()
+    # Faces of each note in a cluster's first occurrence, keyed by bar and
+    # phase, and one face mapping per later occurrence of that section.
+    faces, owners, mappings = {}, {}, {}
     last_hit = [-10_000] * 4
     held = [-10_000] * 4
     matches = switches = 0
@@ -234,10 +243,8 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
     contour = rng.choice((-1, 1))
     for start, group in gestures(events):
         key = gesture_key(group)
-        word = author_word(group, prior, rank, profile.complexity, rng, words.get(key))
-        words.setdefault(key, word)
-        remembered = faces.get(key)
-        mapping = repeat_mapping(rank, rng) if remembered else None
+        word, returns = author_word(group, prior, rank, profile.complexity, rng, words.get(key))
+        words.setdefault(key, (word, returns))
         for index, e in enumerate(group, start):
             if e.buttons[0] >= 4:
                 previous = previous_pitch = previous_beat = None
@@ -258,8 +265,12 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
                 return jack_ok(e.time - last_hit[button], e.period, rank) and (rank < 2 or e.time >= held[button])
 
             choice = None
-            if remembered and slot < len(remembered) and remembered[slot] is not None:
-                candidate = mapping[remembered[slot]]
+            note_key = (e.motif, e.phase)
+            remembered = faces.get(note_key) if owners.get(e.motif[0], e.section) != e.section else None
+            if remembered is not None:
+                if e.section not in mappings:
+                    mappings[e.section] = repeat_mapping(rank, rng)
+                candidate = mappings[e.section][remembered]
                 if allowed(candidate) and not (sixteenth and rank <= 2 and previous is not None
                                                and candidate != previous):
                     choice = candidate
@@ -284,6 +295,8 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
                         # Official holds are bonus opportunities where another
                         # face comes next (80.6% on Extreme), not a lone press.
                         score -= 9.
+                    if returns[slot] is not None and button == group[returns[slot]].buttons[0]:
+                        score += 8.
                     if not jack_ok(e.time - last_hit[button], e.period, rank):
                         score -= 100.
                     weights.append(score)
@@ -308,5 +321,7 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
             previous = button if len(e.buttons) == 1 else None
             previous_pitch = e.pitch
             previous_beat = e.beat
-        if remembered is None:
-            faces[key] = [e.buttons[0] if e.buttons[0] < 4 else None for e in group]
+        for e in group:
+            owner = owners.setdefault(e.motif[0], e.section)
+            if owner == e.section and e.buttons[0] < 4:
+                faces[(e.motif, e.phase)] = e.buttons[0]

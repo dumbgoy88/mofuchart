@@ -13,6 +13,12 @@ from .models import Event
 from .rhythm import candidates, select_rhythm
 
 
+# Accepted regression predictions per tier. Each window displays one half
+# star near the middle of the tier's band (Easy 2.5-3, Normal 4.5, Hard 6.5,
+# Extreme 8.5, Extra Extreme 9.5), unless density reaches the corpus ceiling.
+STAR_WINDOWS = ((2.3, 3.2), (4.25, 4.7), (6.25, 6.7), (8.25, 8.7), (9.25, 9.7))
+
+
 def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> dict[str, list[Event]]:
     from mofuchart.layout import place
 
@@ -34,8 +40,10 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
         # 2.9 / 4.2 / 5.6 / 7.7 / 8.3 stars. Aim near the middle of each tier's
         # band without pushing density far past the official median, which
         # would only add sixteenths once phrase rests are enforced.
-        target_star = (2.8, 4.35, 6.25, 8.2, 9.25)[difficulty.rank]
-        target_star += max(-.30, min(.30, .85 * (profile.density - 1)))
+        low, high = STAR_WINDOWS[difficulty.rank]
+        shift = max(-.30, min(.30, .85 * (profile.density - 1)))
+        low, high = low + shift, high + shift
+        target_star = low + .08
         # Tune the onset budget toward the middle of the tier's star band with
         # the official regression, but stay inside the corpus density band.
         # Extra Extreme gets its extra difficulty from mechanics, not density.
@@ -52,11 +60,11 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
                 break
             assign_buttons(events, analysis, difficulty, profile, Random(f"{seed}:{name}:buttons"))
             prediction = star_prediction(events, analysis.duration)
-            distance = abs(prediction - target_star)
+            distance = max(0., low - prediction, prediction - high)
             if best is None or distance < best[0]:
                 best = (distance, selected, events)
             # Preserve a user's explicit sparse chart control.
-            if distance <= .15 or profile.density < .55:
+            if not distance or profile.density < .55:
                 break
             next_density = max(floor, min(ceiling, density + .80 * (target_star - prediction) / 1.35))
             if abs(next_density - density) < .035:

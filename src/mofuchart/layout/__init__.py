@@ -1,10 +1,11 @@
 """Place readable gestures in Project Heartbeat's 1920 × 1080 space."""
 
 from collections import deque
-from math import atan2, cos, degrees, hypot, pi, radians, sin
+from math import atan2, cos, degrees, hypot, log, pi, radians, sin
 from random import Random
 
 from mofuchart.generate.models import Event
+from mofuchart.priors import HEATMAP
 from mofuchart.generate.rhythm import gesture_key
 
 
@@ -26,6 +27,7 @@ VISUAL_WINDOW_MS = 750  # Legacy validation uses this minimum visibility overlap
 APPROACH_DISTANCE = 1200
 APPROACH_AMPLITUDE = 500
 APPROACH_FREQUENCY = 2
+HEAT_WEIGHT = 1.6
 
 
 def step_distance(gap):
@@ -74,7 +76,7 @@ def path_offsets(group, shape, orientation, mirror):
         direction = orientation
         # Official phrases open with a readable line (88% of first four-target
         # windows). Curves and turns develop from the fourth target onward.
-        bend = max(0, i - 2)
+        bend = max(0, i - 2) if len(group) > 4 else i
         if shape == "arc":
             direction += mirror * bend * .45
         elif shape == "zigzag":
@@ -126,7 +128,21 @@ def cost_of(rows, visible):
     return 110 * overlaps + 5 * conflicts
 
 
-def choose_shape(group, rank, complexity, rng):
+PEAK_HEAT = max(max(row) for row in HEATMAP)
+
+
+def heat_cost(rows) -> float:
+    """Mean surprise of target positions under the official screen heatmap."""
+    total = count = 0
+    for row in rows:
+        for _, x, y, _, _ in row:
+            cell = HEATMAP[min(5, max(0, int(y // 180)))][min(9, max(0, int(x // 192)))]
+            total += log(PEAK_HEAT / max(.15, cell))
+            count += 1
+    return total / max(1, count)
+
+
+def choose_shape(group, rank, complexity, rng, avoid=None):
     if len(group) < 4:
         return "line"
     if len(group) >= 5 and any(e.hold for e in group) and rng.random() < .018:
@@ -137,8 +153,10 @@ def choose_shape(group, rank, complexity, rng):
     # Curves start after the opening line, so a long phrase still reads as a
     # line first. Official Extreme windows are ~68% line, 13% arc, 5% zigzag.
     long = len(group) > 4
-    weights = (.52 if long else .90, (.26 if long else .07) * complexity,
-               ((.05 + .025 * rank) if long else .02) * complexity, .15 if long else 0)
+    weights = [.52 if long else .84, (.26 if long else .13) * complexity,
+               ((.05 + .025 * rank) if long else .01 * rank) * complexity, .15 if long else 0]
+    if avoid in shapes and long:
+        weights[shapes.index(avoid)] = 0
     return rng.choices(shapes, weights)[0]
 
 
@@ -179,7 +197,7 @@ def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) ->
             # Equal-gap lines already match each other, so deliberate reuse is
             # set below the official 64% (Extreme) measured reuse rate.
             if memory is not None and len(group) >= 3 and rng.random() < (.75, .70, .55, .45, .40)[rank]:
-                curve, origin = memory
+                curve, origin, _ = memory
                 order = [0, 1, 2, 3] if rng.random() < .25 else [1, 2, 3, 0]
                 for t in order:
                     moved = [TRANSFORMS[t](x, y, a) for x, y, a in curve]
@@ -191,18 +209,20 @@ def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) ->
                         starts += [(rng.uniform(380, 1540), rng.uniform(254, 802)) for _ in range(10)]
                     for start in starts:
                         rows = notes_at(group, moved, start, rng.choice((-1, 1)))
-                        cost = cost_of(rows, visible)
+                        cost = cost_of(rows, visible) + HEAT_WEIGHT * heat_cost(rows)
                         if cost < best[0]:
                             best = (cost, rows, curve, start)
-                    if best[0] < 2.3:
+                    if best[0] < 2.3 + HEAT_WEIGHT * .6:
                         break
-                if best[0] >= 2.3:
+                if best[0] >= 2.3 + HEAT_WEIGHT * 1.2:
                     best = (float("inf"), None, None, None)
             if best[1] is None:
                 shape = forms.get(key) if rng.random() < .80 else None
                 if shape is None and len(signature) >= 4 and len(set(signature)) > 1 and rng.random() < .63:
                     shape = rhythm_forms.get(signature)
-                shape = shape or choose_shape(group, rank, complexity, rng)
+                # A repeat that is not reused on purpose gets a fresh shape.
+                shape = shape if memory is None else None
+                shape = shape or choose_shape(group, rank, complexity, rng, memory[2] if memory else None)
                 forms.setdefault(key, shape)
                 rhythm_forms.setdefault(signature, shape)
                 for attempt in range(42):
@@ -225,12 +245,12 @@ def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) ->
                         origin = previous_center[0] + radius * cos(angle), previous_center[1] + radius * sin(angle)
                     bearing = rng.choice((-1, 1))
                     rows = notes_at(group, curve, origin, bearing)
-                    cost = cost_of(rows, visible)
-                    # Prefer central areas when more than one option is clear.
-                    cost += .000006 * ((origin[0] - 960) ** 2 + (origin[1] - 534) ** 2)
+                    # Among clear options, prefer where official charts put
+                    # targets: upper and lower bands, away from the rim.
+                    cost = cost_of(rows, visible) + HEAT_WEIGHT * heat_cost(rows)
                     if cost < best[0]:
                         best = (cost, rows, curve, origin)
-                    if cost < 2.3 and attempt >= 2:
+                    if cost < 2.3 + HEAT_WEIGHT * .45 and attempt >= 4:
                         break
             rows = best[1]
             if rows is None or best[0] >= 110:
@@ -245,7 +265,8 @@ def place(events: list[Event], rng: Random, complexity: float, rank: int = 3) ->
                             if cost < best[0]:
                                 best = cost, trial, curve, (x, y)
                 rows = best[1]
-            geometry.setdefault(key, (best[2], best[3]))
+            if memory is None:
+                geometry[key] = (best[2], best[3], shape)
             for event, row in zip(group, rows, strict=True):
                 event.positions = [(x, y) for _, x, y, _, _ in row]
                 event.angles = [angle for _, _, _, angle, _ in row]

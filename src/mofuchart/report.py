@@ -8,6 +8,7 @@ from .difficulty import peak_count
 from .evaluate import evaluate_chart, onset_metrics
 from .export.heartbeat import write_json
 from .generate.models import Event
+from .listen import listen_grid
 from .validate import Validation
 
 
@@ -32,6 +33,16 @@ def percent(value):
     return "—" if value is None else f"{value:.1%}"
 
 
+def milliseconds(value):
+    return "—" if value is None else f"{value:g} ms"
+
+
+def reuse(summary):
+    if not summary.get("section_repeat_phrases"):
+        return "—"
+    return f"{summary['section_repeat_shapes']}/{summary['section_repeat_phrases']}"
+
+
 def write_report(
     folder: Path, analysis: Analysis, charts: dict[str, list[Event]], song: dict,
     validation: Validation, style: str, seed: int, *, candidates=None,
@@ -53,48 +64,67 @@ def write_report(
     if candidates:
         report["extreme_candidates"] = candidates
     write_json(folder / "quality.json", report)
+    # Listening proxy: one text grid per difficulty, bar by bar, beside the stems.
+    (folder / "listen").mkdir(exist_ok=True)
+    for name, events in charts.items():
+        (folder / "listen" / f"{name.replace(' ', '_')}.txt").write_text(
+            listen_grid(events, analysis), encoding="utf-8")
     lines = [
         f"# {song['title']}", "",
         f"{analysis.duration:.2f} s · {analysis.timing.bpm:g} BPM · {report['meter']} · {analysis.separation}",
         f"Style {style}, seed {seed}. Preview starts at {song['preview_start'] / 1000:.2f} s.", "",
-        "| Difficulty | Onsets | Avg NPS | 4 s peak NPS | Stars | Holds | Chords | Slides (chains) | Raw alignment | Vocal alignment | Vocal coverage | Officialness |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Difficulty | Onsets | Avg NPS | 4 s peak NPS | Stars (regression) | Holds | Chords | Slides (chains) | Stem error | Ghost notes | Vocal alignment | Vocal coverage | Repeat shapes | Officialness |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, m in metrics.items():
         result = m["evaluation"]
         peak = result["metrics"].get("peak_nps_4s", {}).get("value", 0)
+        summary = result["measurements"]
         lines.append(
-            f"| {name.title()} | {m['hit_times']} | {m['average_nps']:.2f} | {peak:g} | {m['stars']:g} | "
-            f"{m['holds']} | {m['chords']} | {m['slides']} ({m['chains']}) | {percent(m['raw_onset_alignment'])} | "
-            f"{percent(m['vocal_alignment'])} | {percent(m['vocal_coverage'])} | {result['officialness']:.1f} |"
+            f"| {name.title()} | {m['hit_times']} | {m['average_nps']:.2f} | {peak:g} | "
+            f"{m['stars']:g} ({summary['star_prediction']:.2f}) | {m['holds']} | {m['chords']} | "
+            f"{m['slides']} ({m['chains']}) | {milliseconds(m['source_error_median_ms'])} | "
+            f"{percent(m['ghost_fraction'])} | {percent(m['vocal_alignment'])} | {percent(m['vocal_coverage'])} | "
+            f"{reuse(summary)} | {result['officialness']:.1f} |"
         )
     lines.extend([
-        "", "Onset alignment checks unquantized detections within ±50 ms. Vocal alignment is measured "
-        "among notes in vocal-active regions. Vocal coverage is the share of detected vocal attacks "
-        "in active regions with a charted onset within ±50 ms. Vocal-stem measures require Demucs.",
+        "", "Stem error is the median distance from each note to the nearest raw attack of the stem that "
+        "motivated it (vocals, drums, bass, other, mix, or a voiced pitch step). Ghost notes have no "
+        "attack of that stem within ±50 ms. Vocal alignment is measured among notes in vocal-active "
+        "regions. Vocal coverage is the share of detected vocal attacks in active regions with a charted "
+        "onset within ±50 ms. Vocal-stem measures require Demucs. Repeat shapes counts phrases in later "
+        "occurrences of a section cluster whose formation matches the first occurrence up to "
+        "translation, scale, rotation and reflection.",
+        "", "| Difficulty | Notes in silence | Voice gating errors | Intro/outro voice notes | Ghosts (any stem) | Repeat phrases: exact / related buttons | Repeat button relation agreement |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        *[
+            f"| {name.title()} | {m['notes_in_silence']} | {m['voice_gating_errors']} | "
+            f"{m['intro_outro_voice_notes']} | {percent(m['ghost_any_stem_fraction'])} | "
+            f"{m['evaluation']['measurements']['section_repeat_exact_buttons']} / "
+            f"{m['evaluation']['measurements']['section_repeat_related_buttons']} | "
+            f"{percent(m['evaluation']['measurements']['section_repeat_relation_agreement'])} |"
+            for name, m in metrics.items()
+        ],
         "Officialness summarizes distance to the Mega Mix+ corpus priors and sampled playability checks on a 0–100 scale.",
     ])
     if candidates:
         lines.extend([
             "", "## Extreme candidates", "",
-            "| Style | Pick score | Officialness | Stars | Avg NPS | Median raw error | Raw alignment | Vocal alignment | Vocal coverage | Reused shapes | Target / path / chain overlaps |",
+            "| Style | Pick score | Officialness | Stars | Avg NPS | Stem error | Ghost notes | Vocal alignment | Vocal coverage | Repeat shapes | Target / path / chain overlaps |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
         for profile, candidate in sorted(candidates.items(), key=lambda item: -item[1]["selection_score"]):
             label = f"**{profile}**" if candidate["selected"] else profile
             evaluation = candidate["evaluation"]
             checks = evaluation["playability"]
-            summary = evaluation["measurements"]
-            reuse = f"{summary['repeat_shapes']}/{summary['repeat_matches']}" if "repeat_matches" in summary else "—"
             overlaps = " / ".join(str(checks.get(k, 0)) for k in
                                   ("target_overlaps", "approach_conflicts", "chain_target_overlaps"))
-            error = candidate["raw_onset_median_error_ms"]
-            error_label = f"{error:g} ms" if error is not None else "—"
             lines.append(
                 f"| {label} | {candidate['selection_score']:.1f} | {evaluation['officialness']:.1f} | "
-                f"{candidate['stars']:g} | {candidate['average_nps']:.2f} | {error_label} | "
-                f"{percent(candidate['raw_onset_alignment'])} | {percent(candidate['vocal_alignment'])} | "
-                f"{percent(candidate['vocal_coverage'])} | {reuse} | {overlaps} |"
+                f"{candidate['stars']:g} | {candidate['average_nps']:.2f} | "
+                f"{milliseconds(candidate['source_error_median_ms'])} | {percent(candidate['ghost_fraction'])} | "
+                f"{percent(candidate['vocal_alignment'])} | {percent(candidate['vocal_coverage'])} | "
+                f"{reuse(evaluation['measurements'])} | {overlaps} |"
             )
     lines.extend(["", "## Validation", "", "Passed." if validation.valid else "Failed."])
     lines.extend(f"- {message}" for message in validation.errors + validation.warnings)

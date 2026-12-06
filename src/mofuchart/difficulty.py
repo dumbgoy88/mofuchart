@@ -1,6 +1,7 @@
 """Difficulty budgets and the Mega Mix+ corpus star model."""
 
 from collections import deque
+from math import floor
 from dataclasses import dataclass
 
 from .priors import PRIORS
@@ -78,4 +79,5 @@ def star_prediction(events, duration: float) -> float:
 
 
 def estimate_stars(events, duration: float, difficulty: Difficulty) -> float:
-    return max(1., min(10., round(2 * star_prediction(events, duration)) / 2))
+    # Round halves up (8.25 → 8.5); Python's round() would send them to even.
+    return max(1., min(10., floor(2 * star_prediction(events, duration) + .5) / 2))
