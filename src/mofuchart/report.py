@@ -29,6 +29,18 @@ def chart_metrics(events: list[Event], analysis: Analysis, stars: float) -> dict
     }
 
 
+def playfield_row(name, m):
+    field = m["evaluation"]["measurements"].get("playfield", {})
+    nearest = field.get("crowd_min_px_p5")
+    return (
+        f"| {name.title()} | {percent(field.get('sixteenth_gaps'))} | {percent(field.get('crowded'))} | "
+        f"{'—' if nearest is None else f'{nearest:.0f} px'} | {percent(field.get('reversals'))} | "
+        f"{percent(field.get('monotonic_phrases'))} | {percent(field.get('phrase_face_change_within'))} / "
+        f"{percent(field.get('phrase_face_change_across'))} | {percent(m.get('sung_instrument_share'))} | "
+        f"{percent(m.get('drum_capture'))} | {percent(m.get('peak_capture'))} |"
+    )
+
+
 def percent(value):
     return "—" if value is None else f"{value:.1%}"
 
@@ -105,6 +117,16 @@ def write_report(
             f"{percent(m['evaluation']['measurements']['section_repeat_relation_agreement'])} |"
             for name, m in metrics.items()
         ],
+        "",
+        "| Difficulty | 16th gaps | Crowded on screen | Nearest crowd p5 | Path reversals | Monotonic phrases | Face changes in / across phrases | Sung notes from instruments | Drum-only hits charted | Top 10% mix peaks charted |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        *[playfield_row(name, m) for name, m in metrics.items()],
+        "Crowded counts onsets with a later target on screen at the same time, at least one beat later "
+        "and under 100 px away (official median chart 0% on Easy to Hard, 0.6% on Extreme). Official Hard "
+        "changes face inside a phrase 3.9% of the time and across phrase boundaries 49% "
+        "(docs/research/mm_official_layout.md). The last three columns measure whether the chart "
+        "follows the voice or every percussive transient.",
+        "",
         "Officialness summarizes distance to the Mega Mix+ corpus priors and sampled playability checks on a 0–100 scale.",
     ])
     if candidates:

@@ -78,3 +78,53 @@ def test_phrase_split_matches_one_beat_rests():
     assert sum(len(g) for g in groups) == len(events)
     for g in groups:
         assert all(events[j].beat - events[i].beat < .96 for i, j in zip(g, g[1:]))
+
+
+def test_evaluator_flags_crowding_reversals_and_phrase_face_changes():
+    from mofuchart.evaluate import evaluate_chart
+
+    clean = song(5)
+    place(clean, Random(5), 1., 2)
+    messy = song(5)
+    rng = Random(9)
+    for i, e in enumerate(messy):
+        # Doubling back inside phrases over the same small screen region,
+        # with a new face on every note.
+        x = 900 + (96 if i % 2 else -96) + rng.choice((0, 16))
+        e.positions, e.angles, e.buttons = [(x, 540 + 16 * (i % 3))], [0.], (i % 4,)
+    good = evaluate_chart(clean, 40, "hard")
+    bad = evaluate_chart(messy, 40, "hard")
+    assert good["metrics"]["screen_crowding"]["value"] == 0
+    assert bad["metrics"]["screen_crowding"]["value"] > .5
+    assert bad["metrics"]["path_reversals"]["value"] > .5 >= good["metrics"]["path_reversals"]["value"]
+    assert bad["metrics"]["phrase_face_changes"]["value"] > .5
+    assert good["officialness"] > bad["officialness"] + 10
+
+
+def test_hard_follows_the_voice_not_every_drum_hit():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_motifs_and_grids import synthetic
+
+    from mofuchart.analysis.models import Onset, Section
+    from mofuchart.evaluate import onset_metrics
+    from mofuchart.generate import generate_charts
+    from mofuchart.profiles import PROFILES
+
+    # The voice sings eighth-note phrases with rests; drums play sixteenths throughout.
+    voice = [bar * 2. + .25 * k for bar in range(16) for k in (0, 1, 2, 3, 4)]
+    analysis = synthetic(33., voice, [Section(0., 33., "verse", 0, .5)])
+    drums = [round(.125 * k, 3) for k in range(1, 260)]
+    analysis.stem_onsets["drums"] = [[t, .95] for t in drums]
+    analysis.onsets.extend(Onset(t, .95, 0., .9, .2, .2) for t in drums if t not in voice)
+    analysis.onsets.sort(key=lambda on: on.time)
+    charts = generate_charts(analysis, ["hard"], PROFILES["percussion-focus"], 0)
+    hard = charts["hard"]
+    assert all(e.subdivision in (0, .5) for e in hard)  # No sixteenths on Hard.
+    metrics = onset_metrics(hard, analysis)
+    assert metrics["sung_instrument_share"] <= .25
+    assert metrics["drum_capture"] < .5
+    sung = sum(any(abs(e.time / 1000 - t) < .05 for e in hard) for t in voice)
+    assert sung >= .7 * len(voice)

@@ -16,10 +16,15 @@ from .layout import (
     APPROACH_AMPLITUDE, APPROACH_DISTANCE, APPROACH_FREQUENCY, MAX_X, MAX_Y, MIN_SEPARATION,
     MIN_X, MIN_Y, flight, path_conflict,
 )
+from .playfield import layout_metrics, onsets_from_events
 from .priors import GAP_LABELS, PRIORS, SPACING
 from .validate import VECTOR, local_file, read_object
 
 FACES = ("△", "□", "×", "○")
+# Median official chart per tier (tools/official_layout_stats.py, pv_610 excluded).
+OFFICIAL_FIELD = tuple(dict(zip(("crowded", "monotonic", "face_within", "straight"), values)) for values in (
+    (0., 1., 0., 1.), (0., 1., 0., .978), (0., .974, .039, .931), (.006, .914, .338, .862), (.016, .936, .460, .776),
+))
 WORDS = ("AAAA", "AABB", "ABAB", "other")
 FORMS = ("line", "arc", "zigzag", "other")
 # p10–p90 widths for densities and singleton changes from official.chart_metrics.
@@ -104,7 +109,43 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
             if vocal_attacks else None
         ),
         "raw_onset_median_error_ms": median_error(chart, all_attacks),
+        **percussion_following(events, analysis, chart, stems, mix),
     }
+
+
+def percussion_following(events, analysis, chart, stems, mix) -> dict:
+    """How much the chart follows percussive transients instead of the voice.
+
+    - sung_instrument_share: notes inside sung passages with no vocal attack
+      (or voiced pitch step) within 50 ms, i.e. not on the vocal line.
+    - drum_capture: share of strong drum attacks (top quartile) inside sung
+      passages, with no vocal attack within 50 ms, that have a note within
+      50 ms. A chart that charts "every peak" scores high here; one that
+      follows the vocal line scores low.
+    - peak_capture: share of the strongest 10% of mix onsets with a note.
+    - vocal_vs_drum_capture: vocal capture divided by drum capture.
+    """
+    sung = [e for e in events if analysis.is_vocal(e.time / 1000 + .045)]
+    vocal_attacks = stems.get("vocals", [])
+    instrument = sum(e.source != "pitch" and not close_to(vocal_attacks, e.time / 1000) for e in sung)
+    drums = [(t, s) for t, s in analysis.stem_onsets.get("drums", []) if analysis.is_vocal(t + .045)]
+    result = {"sung_instrument_share": round(instrument / len(sung), 4) if sung else None}
+    if drums:
+        floor = float(np.quantile([s for _, s in drums], .75))
+        # Only drum hits away from any vocal attack: charting those means
+        # following the percussion instead of the voice.
+        strong = [t for t, s in drums if s >= floor and not close_to(vocal_attacks, t)] or [0.]
+        result["drum_capture"] = round(sum(close_to(chart, t) for t in strong) / len(strong), 4)
+        vocal = [t for t in stems.get("vocals", []) if analysis.is_vocal(t + .045)]
+        if vocal:
+            vocal_capture = sum(close_to(chart, t) for t in vocal) / len(vocal)
+            result["vocal_vs_drum_capture"] = round(vocal_capture / max(.01, result["drum_capture"]), 3)
+    if analysis.onsets:
+        confidences = [on.confidence for on in analysis.onsets]
+        floor = float(np.quantile(confidences, .9))
+        peaks = [on.time for on in analysis.onsets if on.confidence >= floor]
+        result["peak_capture"] = round(sum(close_to(chart, t) for t in peaks) / len(peaks), 4)
+    return result
 
 
 def median_error(chart, attacks):
@@ -412,6 +453,17 @@ def evaluate_chart(events: list[Event], duration: float, name: str, sections=(),
         measure("hold_windows_with_other_actions", with_action / len(hold_windows),
                 (0., .581, .627, .806, .804)[rank], .28, weight=min(.65, len(hold_windows) / 15))
 
+    # Official playfield structure (docs/research/mm_official_layout.md).
+    field = layout_metrics(onsets_from_events(events))
+    if field:
+        official = OFFICIAL_FIELD[rank]
+        measure("screen_crowding", field["crowded"], official["crowded"], .015, weight=1.4)
+        measure("path_reversals", field["reversals"], 0., .02, weight=1.)
+        measure("monotonic_phrases", field["monotonic_phrases"] if field["long_phrases"] else None,
+                official["monotonic"], .12, weight=.8)
+        measure("phrase_face_changes", field["phrase_face_change_within"], official["face_within"], .10, weight=1.)
+        measure("straight_turns", field["straight_turns"], official["straight"], .10, weight=.6)
+        measured["playfield"] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in field.items()}
     checks = playability(events, rank, motion)
     repeats_by_section = repeated_sections(events, sections)
     unsafe = sum(checks[key] for key in ("impossible_combos", "fast_jacks", "short_intervals",

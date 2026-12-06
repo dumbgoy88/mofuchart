@@ -66,6 +66,15 @@ def swing_share(pool) -> float:
     return sum(beats.values()) / len(beats) if beats else 0.
 
 
+def source_of(contributions: dict, voicing: bool) -> str:
+    """The stem that motivated a slot. While the voice sings, a clear vocal
+    attack names the slot even if a drum hit coincides with it."""
+    strongest = max(contributions, key=contributions.get)
+    if voicing and contributions["vocals"] >= max(.12, .45 * contributions[strongest]):
+        return "vocals"
+    return strongest
+
+
 def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[Event, float]]:
     beats = np.asarray(analysis.timing.beats)
     grid = (beats[:-1, None] + np.diff(beats)[:, None] * SUBDIVISIONS).ravel()
@@ -151,7 +160,7 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
                       section_index, max(mix, vocal, percussion, melody), float(errors[slot]), vocal,
                       beat=i + beat_part, period=1000 * period, pitch=analysis.melody_at(time + .064),
                       pitch_change=pitch_attack, accent=percussion, gesture_start=phrase_start,
-                      source=max(contributions, key=contributions.get), ternary=bool(ternary_beats[i]))
+                      source=source_of(contributions, voicing), ternary=bool(ternary_beats[i]))
         result.append((event, score))
     # A phase heard in multiple audio occurrences becomes a more useful anchor.
     recurrence = Counter((e.motif, e.phase) for e, s in result if s >= .47)
@@ -185,6 +194,11 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     allowed = [(e, s) for e, s in pool if e.subdivision in difficulty.subdivisions
                and (triplets or e.subdivision not in (1/3, 2/3))
                and (rank != 0 or e.subdivision == 0 or (analysis.stem_onsets and e.vocal > .50))]
+    if rank <= 2 and analysis.stem_onsets.get("vocals"):
+        # While the voice sings, an off-beat slot needs the voice itself.
+        # Drum and synth transients between syllables are not charted.
+        allowed = [(e, s) for e, s in allowed if not (
+            e.subdivision and analysis.is_vocal(e.time / 1000 + .045) and e.vocal < .3 and e.pitch_change < .35)]
     if not allowed:
         return []
     events, base_scores = zip(*allowed, strict=True)
