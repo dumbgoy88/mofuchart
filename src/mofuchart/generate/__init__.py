@@ -13,10 +13,11 @@ from .models import Event
 from .rhythm import candidates, select_rhythm
 
 
-# Accepted regression predictions per tier. Each window displays one half
-# star near the middle of the tier's band (Easy 2.5-3, Normal 4.5, Hard 6.5,
-# Extreme 8.5, Extra Extreme 9.5), unless density reaches the corpus ceiling.
-STAR_WINDOWS = ((2.3, 3.2), (4.25, 4.7), (6.25, 6.7), (8.25, 8.7), (9.25, 9.7))
+# Accepted regression predictions per tier, centered on what the official
+# regression gives official charts of the tier (tier medians about 2.9 / 4.2
+# / 5.6 / 7.7 / 8.3), so a generated Hard is no harder than a typical
+# official Hard.
+STAR_WINDOWS = ((2.5, 3.1), (3.95, 4.45), (5.35, 5.85), (7.45, 7.95), (8.05, 8.55))
 
 
 def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> dict[str, list[Event]]:
@@ -43,7 +44,7 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
         low, high = STAR_WINDOWS[difficulty.rank]
         shift = max(-.30, min(.30, .85 * (profile.density - 1)))
         low, high = low + shift, high + shift
-        target_star = low + .08
+        target_star = (low + high) / 2
         # Tune the onset budget toward the middle of the tier's star band with
         # the official regression, but stay inside the corpus density band.
         # Extra Extreme gets its extra difficulty from mechanics, not density.

@@ -21,7 +21,9 @@ class Difficulty:
 DIFFICULTIES = {
     "easy": Difficulty(0, (0, .5), PRIORS[0].nps, 220, 4, 3, 2.5),
     "normal": Difficulty(1, (0, .5), PRIORS[1].nps, 155, 6, 4, 4.5),
-    "hard": Difficulty(2, (0, .25, 1/3, .5, 2/3, .75), PRIORS[2].nps, 105, 8, 5, 6.5),
+    # Official Hard has no sixteenth gaps in the median chart (pooled 3%):
+    # the vocal line is simplified to eighths. Triplets stay for swung songs.
+    "hard": Difficulty(2, (0, 1/3, .5, 2/3), PRIORS[2].nps, 105, 8, 5, 6.5),
     "extreme": Difficulty(3, (0, .25, 1/3, .5, 2/3, .75), PRIORS[3].nps, 76, 11, 6, 8.5),
     "extra extreme": Difficulty(4, (0, .25, 1/3, .5, 2/3, .75), PRIORS[4].nps, 76, 13, 7, 9.5),
 }

@@ -12,6 +12,8 @@ from mofuchart.difficulty import Difficulty, jack_ok, peak_count
 from mofuchart.priors import PRIORS
 from mofuchart.profiles import Profile
 
+from mofuchart.playfield import GAP_BINS, gap_bin
+
 from .models import Event
 from .rhythm import gesture_key, gestures
 
@@ -24,6 +26,16 @@ SYMMETRIES = tuple(
     for sign in (1, -1) for shift in range(4)
 )
 VOCAL_SOURCES = ("vocals", "pitch")
+# Official probability that a single note changes face, by the gap before it
+# (docs/research/mm_official_layout.md, rule 8). Easy to Hard keep one face
+# through a phrase and change at rests.
+CHANGE_BY_GAP = tuple(dict(zip(GAP_BINS, rates)) for rates in (
+    (0., 0., .012, .034, .11, .255),
+    (0., .004, .057, .10, .34, .62),
+    (.002, .042, .176, .349, .633, .721),
+    (.305, .345, .509, .622, .776, .766),
+    (.587, .423, .593, .665, .784, .731),
+))
 
 
 def stem_attacks(analysis: Analysis) -> dict[str, list[float]]:
@@ -239,6 +251,12 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
     held = [-10_000] * 4
     matches = switches = 0
     previous = previous_pitch = previous_beat = None
+    last_face = last_face_beat = None
+    change_counts = {label: [0, 0] for label in GAP_BINS}
+
+    def deficit_by_gap(rank, label):
+        made, total = change_counts[label]
+        return CHANGE_BY_GAP[rank][label] - made / total if total >= 6 else 0.
     hold_face = None
     contour = rng.choice((-1, 1))
     for start, group in gestures(events):
@@ -257,6 +275,12 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
                 desired = rng.random() < max(.025, prior.switch * (.76 + min(.42, pitch_motion)) + 1.9 * deficit)
             # Below Extreme, sixteenth figures stay on one face. Alternating
             # faces at sixteenth speed is an Extreme technique.
+            if rank <= 2:
+                # Easy through Hard keep one face per phrase and change at
+                # rests, at the official rate for the gap before the note.
+                gap = e.beat - last_face_beat if last_face_beat is not None else 8.
+                rate = CHANGE_BY_GAP[rank][gap_bin(gap)]
+                desired = rng.random() < max(0., min(1., rate + .8 * (rate and deficit_by_gap(rank, gap_bin(gap)))))
             sixteenth = previous_beat is not None and e.beat - previous_beat < .30
             if sixteenth and rank <= 2:
                 desired = False
@@ -321,6 +345,12 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
             previous = button if len(e.buttons) == 1 else None
             previous_pitch = e.pitch
             previous_beat = e.beat
+            if len(e.buttons) == 1:
+                if last_face_beat is not None:
+                    label = gap_bin(e.beat - last_face_beat)
+                    change_counts[label][0] += button != last_face
+                    change_counts[label][1] += 1
+                last_face, last_face_beat = button, e.beat
         for e in group:
             owner = owners.setdefault(e.motif[0], e.section)
             if owner == e.section and e.buttons[0] < 4:

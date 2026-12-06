@@ -158,6 +158,22 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
     return [(e, s + .10 * min(2, max(0, recurrence[e.motif, e.phase] - 1))) for e, s in result]
 
 
+# Per tier: bonus for a vocal-led slot, penalty for an instrumental slot
+# while the voice sings, penalty for any slot in a vocal gap.
+VOCAL_LEAD = ((.34, .42, .10), (.34, .42, .10), (.32, .38, .10), (.18, .18, .04), (.14, .14, .03))
+SIXTEENTH_CAP = (0., 0., 0., .09, .085)
+# Relative density of instrumental stretches (no voice) by tier.
+GAP_DENSITY = (.65, .65, .70, .80, .85)
+
+
+def voiced_share(analysis: Analysis, start: float, end: float) -> float:
+    if end <= start:
+        return 0.
+    a, b = analysis.frame(start), analysis.frame(end)
+    values = analysis.vocal_activity[a:b]
+    return sum(v >= .16 for v in values) / max(1, len(values))
+
+
 def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, pool,
                   anchors: list[Event], density: float) -> list[Event]:
     rank = difficulty.rank
@@ -190,6 +206,9 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
             start, end = max(part.start, begin * analysis.duration), min(part.end, finish * analysis.duration)
             active = max(0., end - start - sum(max(0., min(end, b) - max(start, a)) for a, b in analysis.silence))
             weight = (1.04, 1., prior.finale)[i]
+            if analysis.stem_onsets.get("vocals"):
+                # Instrumental stretches get fewer notes than sung ones.
+                weight *= GAP_DENSITY[rank] + (1 - GAP_DENSITY[rank]) * voiced_share(analysis, start, end)
             if part.label == "chorus":
                 weight *= prior.highlight
             region_sizes.append(active * weight)
@@ -200,9 +219,18 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     scores += np.array([
         (0.29, .17, .07, .035, .035)[rank] if e.subdivision == 0 else
         (-.07 if e.subdivision == .5 and rank == 0 else .02 if e.subdivision == .5 else
-         -(.17 if rank == 2 else .14) / max(.5, profile.complexity))
+         -(.17 if rank == 2 else .24 if e.subdivision in (.25, .75) else .14) / max(.5, profile.complexity))
         for e in events
     ])
+    # Follow the vocal line. Official Hard and below chart the sung melody
+    # simplified to the tier's grid; drums and other instruments only fill
+    # the gaps between sung phrases, and sparingly. Higher tiers add more
+    # instrumental detail, but the voice still leads.
+    sung = np.array([analysis.is_vocal(e.time / 1000 + .045) for e in events])
+    voice = np.array([min(1., (e.vocal + .5 * e.pitch_change * s) / .45) for e, s in zip(events, sung)])
+    lead, cover, fill = VOCAL_LEAD[rank]
+    if analysis.stem_onsets.get("vocals"):
+        scores += lead * voice - cover * sung * (1 - voice) - fill * ~sung
     enabled = np.ones(len(events), dtype=bool)
     selected, accepted = [], []
     motif_hits = Counter()
@@ -223,7 +251,10 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
         activity_bias[inside] = np.clip((buildup[inside] - lo) / max(.15, hi - lo), 0, 1)
     # Official 2 s peaks are 2.0-2.3x the chart average: let busy passages
     # collect runs and leave quieter ones open.
-    local_goal = np.maximum(2.5, 8 * period * density * (.30 + 1.55 * activity_bias))
+    # Easy to Hard keep a steadier flow: a sung passage may be about 1.5x the
+    # average, not every syllable of a busy line.
+    low, span = ((.55, 1.0), (.55, 1.0), (.55, 1.0), (.30, 1.55), (.30, 1.55))[rank]
+    local_goal = np.maximum(2.5, 8 * period * density * (low + span * activity_bias))
     scores += .11 * activity_bias
 
     def add(index):
@@ -268,6 +299,12 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
             enabled &= (beats - before >= .239) & (after - beats >= .239)
             if rank < 3:
                 selection -= (0.25 if rank == 0 else .10) * ((beats - before < .48) | (after - beats < .48))
+            else:
+                # Sixteenth gaps stay near the official share (Extreme pooled
+                # 9.7%, median chart 4.3%) even where the voice runs in 16ths.
+                share = np.mean(np.diff(current) < .3) if len(current) > 1 else 0.
+                if share >= SIXTEENTH_CAP[rank]:
+                    selection -= 1.2 * ((beats - before < .3) | (after - beats < .3))
             # Official phrases (runs without a ~1 beat rest) rarely exceed the
             # p90 length. Long unbroken runs read as a stream, not a gesture.
             breaks = np.concatenate(([0], np.cumsum(np.diff(current) >= .96)))

@@ -56,7 +56,7 @@ BOUNDARY = ((.60, .10, .03, .27), (.53, .13, .04, .30), (.40, .17, .07, .36),
 # of which are rim bounces).
 BEND = (.10, .10, .15, .22, .28)
 JUMP_FACTORS = np.array([1., 1.25, 1.5, 2.])
-JUMP_COST = np.array([0., .45, 1.0, 2.0])
+JUMP_COST = np.array([0., 1.6, 2.6, 4.0])
 
 
 def flight(event):
@@ -149,7 +149,9 @@ def shape_offsets(beats, rank, long):
         inner = range(2, len(rel) - 2)
         pivot = max(inner, key=lambda i: (round(gaps[i - 1], 2), -abs(i - len(rel) / 2)))
     for h, heading in enumerate(HEADINGS):
-        cls_cost = -log(vocab[HEADING_CLASS[h]] / np.sum(HEADING_CLASS == HEADING_CLASS[h]))
+        # Weak heading prior: the boundary-turn prior already carries most
+        # of the direction structure; this keeps the overall mix official.
+        cls_cost = -.8 * log(vocab[HEADING_CLASS[h]] / np.sum(HEADING_CLASS == HEADING_CLASS[h]))
         shapes.append(rel[:, None] * heading)
         first.append(h)
         last.append(h)
@@ -282,7 +284,7 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
             spread = np.abs(pbeats[None, :] - pbeats[:, None])
             pairs = np.triu(np.ones_like(spread, dtype=bool), 1)
             crowd += np.sum((d < clearance(spread)) & pairs[None], axis=(1, 2))
-        cost += 60. * crowd + .8 * near
+        cost += 60. * crowd + 2. * near
         # Official targets favor the upper and lower bands and avoid the rim.
         rows = np.clip((stacked[..., 1] // 180).astype(int), 0, 5)
         cols = np.clip((stacked[..., 0] // 192).astype(int), 0, 9)
@@ -290,7 +292,11 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
         outside = ((stacked[..., 0] < SOFT_X[0]) | (stacked[..., 0] > SOFT_X[1])).sum(axis=1) \
             + ((stacked[..., 1] < SOFT_Y[0]) | (stacked[..., 1] > SOFT_Y[1])).sum(axis=1)
         cost += .7 * outside / stacked.shape[1]
-        cost += np.array([rng.random() for _ in range(C)]) * .7 * min(1.3, complexity)
+        # Gumbel noise samples candidates in proportion to exp(-cost), so the
+        # turn and heading priors come out at their official rates instead of
+        # the single most likely choice every time.
+        uniform = np.array([rng.random() for _ in range(C)])
+        cost -= -np.log(-np.log(np.clip(uniform, 1e-9, 1 - 1e-9)))
         order = np.argsort(cost)
         best = int(order[0])
         # Approach paths: among the best few, avoid targets flying through
