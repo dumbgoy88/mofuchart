@@ -291,7 +291,7 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
         cost += .55 * HEAT_COST[rows, cols].mean(axis=1)
         outside = ((stacked[..., 0] < SOFT_X[0]) | (stacked[..., 0] > SOFT_X[1])).sum(axis=1) \
             + ((stacked[..., 1] < SOFT_Y[0]) | (stacked[..., 1] > SOFT_Y[1])).sum(axis=1)
-        cost += .7 * outside / stacked.shape[1]
+        cost += 1.6 * outside / stacked.shape[1]
         # Gumbel noise samples candidates in proportion to exp(-cost), so the
         # turn and heading priors come out at their official rates instead of
         # the single most likely choice every time.

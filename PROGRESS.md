@@ -6,8 +6,51 @@ The CLI generates a native Project Heartbeat song folder with five charted diffi
 
 - Title **無重力で（ね！）** · Artist **惑世いと** · Composer **可ラッカ**
 - 193.51 seconds · 134.999 BPM · 4/4 · cached CPU Demucs htdemucs analysis (v7)
-- Command: `uv run --locked --extra demucs mofuchart generate '<audio>' --title '無重力で（ね！）' --artist '惑世いと' --composer '可ラッカ' --difficulty all --separation demucs --out output/ --force`. Auto style picked `melody-focus` at seed 0. Cached regeneration takes about 7 seconds (eight Extreme candidate ladders).
-- `mofuchart validate` passes. `mofuchart export … --format megamix` (PV ID 9500) and `--format ppd` wrote `output/無重力で-ね-4dc27fc8/megamix` and `…/ppd`. The DSCs parse back with exactly the PH target count on every difficulty (286 / 440 / 598 / 715 / 903 including chain links). PPD marks equal the PH non-link notes (280 / 422 / 572 / 665 / 695), with each chain written as one extended slide mark. Nothing was installed. Client loading and live play remain unverified.
+- Command: `uv run --locked --extra demucs mofuchart generate '<audio>' --title '無重力で（ね！）' --artist '惑世いと' --composer '可ラッカ' --difficulty all --separation demucs --out output/ --force`. Auto style now picks `denpa-chaos` at seed 0 (was `melody-focus`). Cached regeneration takes about 7 seconds (eight Extreme candidate ladders).
+- `mofuchart validate` passes. `mofuchart export … --format megamix` (PV ID 9500) and `--format ppd` wrote `output/無重力で-ね-4dc27fc8/megamix` and `…/ppd`. The DSCs parse back with exactly the PH target count on every difficulty (286 / 440 / 598 / 715 / 903 including chain links). PPD marks equal the PH non-link notes (280 / 422 / 572 / 665 / 695), with each chain written as one extended slide mark. These exports date from engine v2 and were not regenerated after the playtest rework.
+
+### Playtest rework (official playfield model)
+
+The user loaded the v2 Hard chart in Project Heartbeat. They reported that the timing was decent but notes overlapped, it was harder than a typical Hard, and it charted every percussive peak. The engine now follows actual official Mega Mix+ charts. `docs/research/mm_official_layout.md` has aggregates over 1,042 official charts, with pv_610 excluded. The main findings:
+
+- The path moves at a constant **192 px per beat** on every tier and tempo, across rests too.
+- Phrases are straight, monotonic rows, 5:3 diagonals or columns on a 16 px grid. Turns and new rows come at rests.
+- Targets that are on screen together almost never come within 100 px of each other.
+- Hard changes face inside a phrase 3.9% of the time and across phrases 49%. The median Hard chart has no sixteenths and no slides, and 1.3% chords set wide and mirrored.
+
+The layout, rhythm, buttons and star targets were rebuilt to match. The new chart is installed in `~/.local/share/Project Heartbeat/editor_songs/無重力で-ね-4dc27fc8` and has not been played since the rework.
+
+Before is the playtested export (commit `1ec7bda`) and after is commit `5de6df8` plus the rim tweak. Both are measured with the current evaluator and `mofuchart.playfield`. Officialness changed between the two evaluators, so the before values here differ from the table below.
+
+| Tier | Version | Onsets | NPS | Stars (regression) | 16th gaps | Chords | Slides | Crowded on screen | Straight turns | Face change in / across phrases | Drum-only hits charted | Officialness |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Easy | before | 280 | 1.45 | 3 (2.79) | 0% | 0 | 3 | 6.8% | 100% | 15% / 6% | 11% | 67.2 |
+| Easy | after | 297 | 1.53 | 3 (3.05) | 0% | 0 | 1 | 0% | 100% | 0% / 14% | 11% | 85.2 |
+| Normal | before | 419 | 2.17 | 4.5 (4.30) | 0% | 3 | 8 | 16.5% | 92% | 17% / 11% | 20% | 53.3 |
+| Normal | after | 409 | 2.11 | 4 (4.14) | 0% | 2 | 4 | 0% | 100% | 1% / 21% | 27% | 79.7 |
+| Hard | before | 560 | 2.89 | 6.5 (6.36) | 9.3% | 12 | 19 | 17.5% | 80% | 23% / 29% | 43% | 56.3 |
+| Hard | after | 508 | 2.63 | 5.5 (5.63) | 0% | 8 | 7 | 0% | 98% | 7% / 45% | 39% | 80.5 |
+| Extreme | before | 617 | 3.19 | 8.5 (8.27) | 19.3% | 48 | 30 | 9.9% | 79% | 54% / 52% | 52% | 64.6 |
+| Extreme | after | 587 | 3.03 | 8 (7.90) | 10.1% | 47 | 20 | 0% | 92% | 57% / 44% | 57% | 76.7 |
+| Extra Extreme | before | 625 | 3.23 | 9 (8.78) | 18.6% | 70 | 113 | 13.0% | 77% | 63% / 66% | 50% | 61.6 |
+| Extra Extreme | after | 612 | 3.16 | 8.5 (8.47) | 10.5% | 71 | 108 | 0% | 81% | 58% / 71% | 57% | 71.7 |
+
+The official medians for comparison:
+
+| Tier | Crowded on screen | Straight turns | Face change in / across phrases | 16th gaps (median / pooled) |
+| --- | ---: | ---: | ---: | ---: |
+| Hard | 0% | 93% | 3.9% / 49% | 0% / 3.0% |
+| Extreme | 0.6% | 86% | 34% / 72% | 4.3% / 9.7% |
+
+"Crowded on screen" is the share of onsets that have another target under 100 px away, at least one beat later in the rhythm, while both are on screen. "Drum-only hits charted" is the share of strong drum attacks in sung passages, with no vocal attack within 50 ms, that got a note. Path reversals are 0% on every tier, and the 5th-percentile nearest crowd distance is 152–165 px (official 187 px on Easy through Hard).
+
+What changed:
+
+- **Layout** (`layout/__init__.py`): one constant-speed path. Each phrase is scored over every entry jump, heading (horizontal, 5:3 diagonal or vertical) and optional bend against the official boundary-turn, heading, heatmap and rim priors. Gumbel sampling makes those priors come out at their official rates. Crowding is a hard constraint: pairs at least a beat apart keep 100 px, and closer pairs keep 75% of their timed spacing. Easy through Hard chords are wide mirrored pairs. Extreme and above stack the chord partner 192 px beside the path. Approaches come from the nearer screen side.
+- **Rhythm**: vocal-led slot scoring. While the voice sings, Easy through Hard drop off-beat slots without vocal evidence. Instrumental stretches get a lower density share. Hard has no sixteenth subdivisions, and Extreme and above cap sixteenth gaps near 9%. Easy through Hard keep a steadier local flow. Star windows are centered on the official tier medians of the regression (2.9 / 4.2 / 5.6 / 7.7 / 8.3).
+- **Buttons**: Easy through Hard change face with the official probability for the gap before each note (Hard: 4% after an eighth, 35% after one beat, 63% after 1.5–2 beats). AABB-style words stay on Extreme and above. Chord and slide shares moved to the median official chart.
+- **Evaluator**: scores screen crowding, path reversals, monotonic phrases, within-phrase face changes and straight turns. `quality.md` gains a playfield table and percussion-following measures (sung notes off the vocal line, drum-only hits charted, top-10% mix peaks charted).
+- **Tools**: `tools/official_layout_stats.py` aggregates the local official corpus. `tools/playfield_snapshots.py` renders 4-beat playfield panels (`uv run --locked --extra gui python tools/playfield_snapshots.py ph <folder> hard out.png 30,45,…` or `official pv_604 hard …`) into `output/snapshots/`.
 
 ### Before and after (chart engine v2 review fixes)
 
@@ -45,14 +88,15 @@ Official references: Extreme line windows 68%, opening lines 88%, phrase p90 6 (
 
 ## Verification
 
-- `uv run --locked pytest -q` passes 43 tests, including the GUI tests maintained separately. `tests/test_motifs_and_grids.py` builds synthetic `Analysis` fixtures. It covers one grid per beat, no triplets below Extreme in straight music, rhythm, shape and button-relation reuse across a repeated chorus, deliberate mirrored or rotated geometry reuse, slide and chord exclusivity with no face hit inside a chain, the new evaluator flags, ghost-note metrics and the listen grid.
+- `uv run --locked --extra gui --extra demucs pytest -q` passes 48 tests. `tests/test_layout_paths.py` covers constant-speed straight phrases, no crowding of visible targets, chord geometry by tier, the new evaluator flags and a vocal-led Hard on a synthetic song with sixteenth-note drums. The run includes including the GUI tests maintained separately. `tests/test_motifs_and_grids.py` builds synthetic `Analysis` fixtures. It covers one grid per beat, no triplets below Extreme in straight music, rhythm, shape and button-relation reuse across a repeated chorus, deliberate mirrored or rotated geometry reuse, slide and chord exclusivity with no face hit inside a chain, the new evaluator flags, ghost-note metrics and the listen grid.
 - The listen grids for Hard and Extreme bars 20–28 show dense passages on clusters of vocal attacks, 16th pairs on one face on Hard, instrumental fills in vocal gaps (bar 28) and the 2.5-beat rest in bar 26 matching a vocal gap.
 
 ## Remaining weaknesses
 
-- **16th share stays high.** Extreme and ExEx have 19% 16th gaps against official 8–10%. Hard has 9% against 3%. The vocal line really uses many ta-ka-ta figures, and the mid-band star targets need about 3.2 NPS at 135 BPM. Once phrase rests are enforced, the extra notes become 16ths. Lowering the star targets to the official tier medians (Hard 6, Extreme 8) would reduce this.
+- **16th share.** Hard now has 0% and Extreme and Extra Extreme about 10%, against an official pooled 9.7% and a median chart of 4.3%.
 - **Rests only partly follow vocal gaps.** 62–64% of chart rest time falls where the voice is inactive, against 50% for sung sections overall. The chorus singing is nearly continuous, so most rests that the phrase-length rule requires have no vocal gap to land in. A breath-preference experiment gained one point and lowered the density-to-vocal-attack correlation (0.48 to 0.42), so it was reverted.
 - **Flat peaks.** The 2 s peak-to-average ratio is 1.6–1.8 against 2.0–2.3 official. At 135 BPM, official peak densities need longer unbroken eighth runs than the phrase-length prior allows.
-- **Button words.** Hard words are 48% AAAA against 72%. ExEx "other" words remain above the prior.
+- **Buttons.** Hard changes face inside a phrase 7% of the time, against 3.9% official. Hold-face avoidance and remembered faces from repeated sections cause most of the extra changes. Consecutive phrase pairs do not yet mirror with a button swap as official charts often do.
+- **Percussion following on Extreme.** Drum-only hits charted rose from 52% to 57% on Extreme, because higher tiers still accept instrumental slots while the voice sings. Strong drum hits that coincide with syllables are still charted on every tier, which is intended.
 - **Analysis.** The intro and outro vocal activity cannot be confirmed by ear here. Section clusters, stars (regression MAE 0.53★) and Demucs onset strengths are heuristics.
-- **Playtesting.** Live Project Heartbeat, Mega Mix+ and PPD play remain unverified. The style auto-pick changes between near-tied profiles as the engine changes, so before/after comparisons mix profiles.
+- **Playtesting.** The reworked charts are installed in Project Heartbeat but have not been played yet. Mega Mix+ and PPD play remain unverified. The style auto-pick changes between near-tied profiles as the engine changes, so before/after comparisons mix profiles.
