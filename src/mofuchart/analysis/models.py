@@ -52,6 +52,7 @@ class Analysis:
     pitch: list[float | None]
     vocal_activity: list[float]
     separation: str
+    stem_onsets: dict[str, list[list[float]]]
 
     @classmethod
     def from_dict(cls, data: dict) -> "Analysis":

@@ -25,7 +25,7 @@ def flux(spectrum: np.ndarray) -> np.ndarray:
     return np.maximum(0, np.diff(compressed, prepend=compressed[:, :1], axis=1)).mean(axis=0)
 
 
-def onset_evidence(dft, harmonic, percussive, samples):
+def onset_evidence(dft, harmonic, percussive, samples, stems):
     power = abs(dft)
     bins = librosa.fft_frequencies(sr=SAMPLE_RATE, n_fft=2 * (power.shape[0] - 1))
     bass = normalize(flux(percussive[bins < 220]))
@@ -43,6 +43,17 @@ def onset_evidence(dft, harmonic, percussive, samples):
     confidence = 0.30 * spectral + 0.19 * attack + 0.20 * vocal + 0.13 * bass
     confidence += 0.10 * complex_rise + 0.08 * hfc
     pulse = 0.52 * attack + 0.23 * bass + 0.25 * spectral
+    stem_attacks = {}
+    if stems:
+        stem_flux = {name: normalize(flux(abs(data))) for name, data in stems.items()}
+        for name, scores in stem_flux.items():
+            peaks = find_peaks(scores, distance=round(0.060 / STEP), prominence=0.19, height=0.27)[0]
+            stem_attacks[name] = [[float(p * STEP), float(min(1, scores[p]))] for p in peaks]
+        vocal = 0.82 * stem_flux["vocals"] + 0.18 * vocal
+        attack = 0.75 * stem_flux["drums"] + 0.25 * attack
+        bass = 0.75 * stem_flux["bass"] + 0.25 * bass
+        melody = 0.70 * stem_flux["other"] + 0.30 * melody
+        confidence = 0.55 * confidence + 0.45 * np.maximum.reduce([vocal, attack, bass, melody])
     # Centered spectra anticipate attacks. Fine envelope rises improve the phase at clicks.
     energy = uniform_filter1d(samples ** 2, size=round(SAMPLE_RATE * 0.002))
     rise = np.maximum(0, np.diff(np.sqrt(np.maximum(0, energy)), prepend=0))
@@ -62,7 +73,7 @@ def onset_evidence(dft, harmonic, percussive, samples):
             float(min(1, vocal[index])), float(min(1, attack[index])),
             float(min(1, melody[index])), float(min(1, bass[index])),
         ))
-    return sorted(onsets, key=lambda onset: onset.time), pulse, bass, np.unique(refined)
+    return sorted(onsets, key=lambda onset: onset.time), pulse, bass, np.unique(refined), stem_attacks
 
 
 def melody_features(harmonic_dft, dft, count):
@@ -98,7 +109,7 @@ def silence_regions(rms: np.ndarray, duration: float) -> list[list[float]]:
 def section_structure(
     harmonic: np.ndarray, intensity: np.ndarray, vocal: np.ndarray, timing: TimingMap, duration: float,
 ) -> list[Section]:
-    chroma = librosa.feature.chroma_stft(S=harmonic ** 2, sr=SAMPLE_RATE, hop_length=HOP)
+    chroma = librosa.feature.chroma_stft(S=harmonic ** 2, sr=SAMPLE_RATE, hop_length=HOP, tuning=0)
     first_bar = next((i for i, time in enumerate(timing.downbeats) if time >= 0), 0)
     bars = [0.0, *(time for time in timing.downbeats[first_bar + 2::2] if 0 < time < duration - 1.0), duration]
     vectors, levels, voices = [], [], []

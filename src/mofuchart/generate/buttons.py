@@ -63,7 +63,7 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
                 continue
         if difficulty.rank < 2 or event.strength < 0.60 or event.phase % 12:
             continue
-        probability = (0, 0, .14, .33, .50)[difficulty.rank]
+        probability = (0, 0, .10, .20, .30)[difficulty.rank]
         if rng.random() >= probability * profile.multi_notes:
             continue
         local = [time for time in note_times if abs(time - event.time) < 1000] + [event.time]

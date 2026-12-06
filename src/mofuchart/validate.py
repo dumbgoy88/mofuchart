@@ -29,7 +29,9 @@ class Validation:
 
 
 def valid_number(value) -> bool:
-    return type(value) in (int, float) and isfinite(value)
+    if type(value) is int:
+        return value.bit_length() < 1024
+    return type(value) is float and isfinite(value)
 
 
 def read_object(path: Path) -> dict:
@@ -104,6 +106,8 @@ def inspect_chart(chart: dict, duration: float, name: str, result: Validation) -
             for prop in ("entry_angle", "oscillation_amplitude", "oscillation_frequency", "distance", "time_out"):
                 if prop in note and not valid_number(note[prop]):
                     error(f"invalid {prop} at {time} ms")
+            if "time_out" in note and (type(note["time_out"]) is not int or note["time_out"] <= 0):
+                error(f"invalid visibility time at {time} ms")
             position = note.get("position", "Vector2(960, 540)")
             match = VECTOR.fullmatch(position) if isinstance(position, str) else None
             x, y = map(float, match.groups()) if match else (-1.0, -1.0)
@@ -202,6 +206,12 @@ def validate(folder: Path) -> Validation:
         stars = metadata.get("stars")
         if not valid_number(stars) or not 0 <= stars <= 10:
             result.errors.append(f"{name}: invalid stars")
+        usage = metadata.get("note_usage", [])
+        if not isinstance(usage, list) or any(type(mode) is not int or mode not in (0, 1) for mode in usage):
+            result.errors.append(f"{name}: invalid note_usage")
+        score = metadata.get("max_score", 0)
+        if not valid_number(score) or score < 0:
+            result.errors.append(f"{name}: invalid max_score")
         try:
             path = local_file(folder, metadata.get("file"))
             chart = read_object(path)

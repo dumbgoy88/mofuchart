@@ -41,6 +41,8 @@ def multiplier(value: str) -> float:
 def analysis_options(parser):
     parser.add_argument("--bpm", type=float, help="Override tempo in BPM")
     parser.add_argument("--offset", type=float, help="Set the first downbeat in milliseconds")
+    parser.add_argument("--separation", choices=("auto", "hpss", "demucs"), default="auto",
+                        help="Audio separation backend. Auto uses Demucs when the optional extra is installed.")
 
 
 def generate_options(parser):
@@ -67,7 +69,7 @@ def generate_one(path: Path, args, title: str) -> Path:
     profile = replace(PROFILES[args.style], **{
         knob: getattr(args, knob) for knob in KNOBS if getattr(args, knob) is not None
     })
-    analysis = analyze(path, bpm=args.bpm, offset_ms=args.offset)
+    analysis = analyze(path, bpm=args.bpm, offset_ms=args.offset, separation=args.separation)
     slug = re.sub(r"[^\w-]+", "-", title, flags=re.UNICODE).strip("-_")[:48] or "song"
     folder = args.out / f"{slug}-{analysis.audio_hash[:8]}"
     if folder.exists() and (not args.force or not (folder / "quality.json").is_file()):
@@ -133,7 +135,7 @@ def main(argv=None) -> int:
     try:
         match args.command:
             case "analyze":
-                analysis = analyze(args.audio, bpm=args.bpm, offset_ms=args.offset)
+                analysis = analyze(args.audio, bpm=args.bpm, offset_ms=args.offset, separation=args.separation)
                 if args.json:
                     print(json.dumps(asdict(analysis), indent=2, ensure_ascii=False, allow_nan=False))
                 else:

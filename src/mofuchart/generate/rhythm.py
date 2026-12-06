@@ -90,19 +90,32 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     accepted = {}
     times = []
     per_bar = defaultdict(int)
-    for score, event in ranked:
-        if len(times) >= target:
-            break
+    def accept(event: Event):
+        if event.time in accepted:
+            return
         if not fits_limits(times, event.time, difficulty):
-            continue
+            return
         section = analysis.sections[event.section]
         bar_duration = 60 * analysis.timing.meter / analysis.timing.bpm
         limit = max(2, round(difficulty.target_nps * bar_duration * profile.density * (
             1.33 if section.label == "chorus" else 1.15
         )))
         if per_bar[event.bar_start] >= limit:
-            continue
+            return
         times.insert(bisect_left(times, event.time), event.time)
         accepted[event.time] = event
         per_bar[event.bar_start] += 1
+
+    # Preserve a modest share of clear syncopated attacks so a succession of
+    # loud kicks does not crowd all the eighth notes out of Normal.
+    offbeat_target = round(target * (0, .12, .20, .25, .30)[difficulty.rank] * min(1.5, profile.complexity))
+    for _, event in ranked:
+        if len(times) >= offbeat_target:
+            break
+        if event.subdivision and event.strength >= 0.40 and event.error <= 0.05:
+            accept(event)
+    for _, event in ranked:
+        if len(times) >= target:
+            break
+        accept(event)
     return [accepted[time] for time in times]

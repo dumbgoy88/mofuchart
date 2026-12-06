@@ -62,7 +62,20 @@ def steady_pulse(
     if np.count_nonzero(np.cos(angles - reference) >= 0.85) < 7:
         return None
     locked = float(phases[best])
-    return locked, float(reference * 60 / (2 * np.pi * locked))
+    period = 60 / locked
+    # When syncopation competes with the main pulse, anchor to an actual attack
+    # rather than the circular mean between the two rhythms.
+    center = reference * period / (2 * np.pi)
+    options = center + np.linspace(-0.26, 0.26, 105) * period
+    error = (transients[None, :] - options[:, None] + period / 2) % period - period / 2
+    support = np.exp(-0.5 * (error / 0.023) ** 2) @ (weights * (weights + 0.15))
+    anchor = float(options[np.argmax(support)])
+    indexes = np.rint((transients - anchor) / period)
+    matched = abs(transients - anchor - indexes * period) < 0.026
+    if np.count_nonzero(matched) >= 8 and np.ptp(transients[matched]) > duration * 0.75:
+        period, anchor = np.polyfit(indexes[matched], transients[matched], 1, w=weights[matched])
+        locked = float(60 / period)
+    return locked, anchor
 
 
 def estimate_timing(
@@ -143,6 +156,7 @@ def estimate_timing(
                 cuts.append(i)
     cuts.append(len(observed))
     segments = []
+    fitted = []
     for start, end in zip(cuts, cuts[1:]):
         indexes = np.arange(start, end)
         window_beats = observed[start:end]
@@ -151,11 +165,39 @@ def estimate_timing(
             spacing = 60 / global_bpm
         intercept = np.median(window_beats - indexes * spacing)
         fit = abs(window_beats - (intercept + indexes * spacing)) < 0.065
-        if np.count_nonzero(fit) >= max(3, len(indexes) * 0.6):
+        has_fit = np.count_nonzero(fit) >= max(3, len(indexes) * 0.6)
+        if has_fit:
             spacing, intercept = np.polyfit(indexes[fit], window_beats[fit], 1)
             observed[start:end] = intercept + indexes * spacing
         bpm = round(float(60 / spacing), 3)
         segments.append(TempoSegment(float(observed[start]), bpm))
+        fitted.append(has_fit)
+
+    # The DP tracker can anticipate a transition. Keep beats from the old
+    # lattice until the last nearby transient that clearly belongs to it.
+    for i in range(1, len(segments)):
+        old, new = segments[i - 1:i + 1]
+        if not fitted[i - 1] or not fitted[i] or abs(new.bpm / old.bpm - 1) < 0.065:
+            continue
+        old_period, new_period = 60 / old.bpm, 60 / new.bpm
+        nearby = transients[abs(transients - new.start) < 1.65]
+        old_error = abs((nearby - old.start + old_period / 2) % old_period - old_period / 2)
+        new_error = abs((nearby - new.start + new_period / 2) % new_period - new_period / 2)
+        last_old = nearby[(old_error < 0.018) & (new_error > 0.065)]
+        first_new = nearby[(new_error < 0.018) & (old_error > 0.065)]
+        if not len(last_old) or not len(first_new) or last_old[-1] >= first_new[0]:
+            continue
+        lower = max(old.start, min(new.start, last_old[-1]) - old_period)
+        upper = min(observed[-1], first_new[0] + new_period)
+        boundary = new.start + np.ceil((last_old[-1] + old_period * 0.55 - new.start) / new_period) * new_period
+        past = old.start + np.ceil((lower - old.start) / old_period) * old_period
+        observed = np.r_[
+            observed[observed < lower - 1e-5],
+            np.arange(past, boundary - old_period * 0.40, old_period),
+            np.arange(boundary, upper - 1e-5, new_period),
+            observed[observed >= upper - 1e-5],
+        ]
+        new.start = float(boundary)
 
     first_period = 60 / segments[0].bpm
     last_period = 60 / segments[-1].bpm
@@ -168,7 +210,7 @@ def estimate_timing(
         first = downbeats[0]
         while first - meter * first_period > -meter * first_period:
             first -= meter * first_period
-        segments[0].start = float(first + meter * first_period if first < -0.001 else first)
+        segments[0].start = float(first)
     dominant = segments[int(np.argmax(np.diff(cuts)))].bpm
     return TimingMap(dominant, beats.tolist(), downbeats.tolist(), segments, meter, float(np.mean(close)))
 
