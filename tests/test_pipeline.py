@@ -54,13 +54,14 @@ def song(music, tmp_path_factory):
     return next(root.iterdir())
 
 
-@pytest.mark.parametrize(("bpm", "offset"), [(96, 0.18), (120, 0.13), (156, 0.29)])
+@pytest.mark.parametrize(("bpm", "offset"), [(96, 0.18), (120, 0.13), (126, 0.12), (126.5, 0.16), (156, 0.29)])
 def test_click_track(tmp_path, bpm, offset):
     path = tmp_path / "clicks.wav"
     expected = np.arange(offset, 10, 60 / bpm)
     write_clicks(path, expected, 10)
     timing = analyze(path, cached=False).timing
-    assert timing.bpm == pytest.approx(bpm, abs=1)
+    assert timing.bpm == bpm
+    assert len(timing.segments) == 1
     assert max(min(abs(np.asarray(timing.beats) - beat)) for beat in expected) <= .020
 
 
@@ -73,6 +74,65 @@ def test_tempo_change(tmp_path):
     assert any(segment.bpm == pytest.approx(120, abs=1) for segment in timing.segments)
     assert any(segment.bpm == pytest.approx(150, abs=1) for segment in timing.segments)
     assert max(min(abs(np.asarray(timing.beats) - beat)) for beat in np.r_[part_a, part_b]) <= .020
+
+
+def test_steady_tempo_checks_an_alternative_to_the_autocorrelation_peak():
+    from scipy.ndimage import gaussian_filter1d
+
+    from mofuchart.analysis.timing import estimate_timing
+
+    duration, step, offset = 48, .005, .13
+    beats = np.arange(offset, duration, 60 / 188)
+    def clicks(times):
+        signal = np.zeros(round(duration / step))
+        signal[np.rint(times / step).astype(int)] = 1.
+        return gaussian_filter1d(signal, 1.5)
+
+    # The onset envelope has a competing rhythm every three eighths.
+    pulse = 1.4 * clicks(np.arange(.17, duration, 90 / 188)) + clicks(beats)
+    accents = clicks(beats[::4])
+    timing = estimate_timing(pulse, accents, beats, step, duration, np.ones(len(beats)))
+    assert timing.bpm == 188.
+    assert timing.meter == 4
+    measured = np.asarray(timing.downbeats)
+    assert max(min(abs(measured - beat)) for beat in beats[::4]) <= step
+
+
+def test_precise_fractional_tempo_does_not_snap_when_it_would_drift():
+    from mofuchart.analysis.timing import steady_pulse
+
+    expected = 126.13
+    beats = np.arange(.12, 90, 60 / expected)
+    detected, offset = steady_pulse(beats, np.ones(len(beats)), 126, 90)
+    assert detected == pytest.approx(expected)
+    assert offset % (60 / detected) == pytest.approx(.12)
+
+
+def test_section_recurrence_distinguishes_arrangements_with_shared_chords():
+    import librosa
+
+    from mofuchart.analysis.features import HOP, STEP
+    from mofuchart.analysis.models import TempoSegment, TimingMap
+    from mofuchart.analysis.structure import section_structure
+
+    duration = 80
+    time = np.arange(duration * SAMPLE_RATE) / SAMPLE_RATE
+    section = (time // 16).astype(int)
+    beat = (time // .5).astype(int) % 8
+    refrain = np.array([220, 220, 262, 262, 330, 330, 262, 262])
+    verse = np.array([277, 330, 370, 415, 277, 330, 370, 415])
+    frequency = np.where(np.isin(section, [0, 1, 3]), refrain[beat], verse[beat])
+    phase = np.cumsum(frequency) * (2 * np.pi / SAMPLE_RATE)
+    overtones = np.cos(4 * phase) + np.cos(7 * phase) + np.cos(10 * phase)
+    signal = .25 * np.cos(phase) + np.where(section == 0, .12, .015) * overtones
+    harmonic = abs(librosa.stft(signal, n_fft=1024, hop_length=HOP))
+    sung = np.isin(np.arange(harmonic.shape[1]) * STEP // 16, [1, 3])
+    beats = np.arange(0, duration + .5, .5).tolist()
+    timing = TimingMap(120., beats, beats[::4], [TempoSegment(0., 120.)], 4, 1.)
+    sections = section_structure(harmonic, np.where(sung, .8, .5), .6 * sung, timing, duration, HOP)
+    chorus = [s for s in sections if s.label == "chorus"]
+    assert [s.start for s in chorus] == [16., 48.]
+    assert chorus[0].cluster == chorus[1].cluster != sections[0].cluster
 
 
 def test_melody_silence_and_syncopation(music):

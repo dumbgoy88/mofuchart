@@ -19,7 +19,7 @@ from .separation import available, separate
 from .structure import section_structure
 from .timing import estimate_timing, override_timing
 
-VERSION = "v7"
+VERSION = "v8"
 
 
 def cache_directory() -> Path:

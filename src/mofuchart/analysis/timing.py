@@ -73,8 +73,18 @@ def steady_pulse(
     indexes = np.rint((transients - anchor) / period)
     matched = abs(transients - anchor - indexes * period) < 0.026
     if np.count_nonzero(matched) >= 8 and np.ptp(transients[matched]) > duration * 0.75:
-        period, anchor = np.polyfit(indexes[matched], transients[matched], 1, w=weights[matched])
+        observed, beat_numbers, support = transients[matched], indexes[matched], weights[matched]
+        period, anchor = np.polyfit(beat_numbers, observed, 1, w=support)
         locked = float(60 / period)
+        clean_bpm = round(locked * 2) / 2
+        clean_period = 60 / clean_bpm
+        offsets = observed - beat_numbers * clean_period
+        clean_anchor = float(np.average(offsets, weights=support ** 2))
+        fit_error = np.sqrt(np.average((observed - anchor - beat_numbers * period) ** 2, weights=support ** 2))
+        clean_error = np.sqrt(np.average((offsets - clean_anchor) ** 2, weights=support ** 2))
+        drift = abs(clean_period - period) * np.ptp(beat_numbers)
+        if drift <= .010 and clean_error <= fit_error + .001:
+            locked, anchor = clean_bpm, clean_anchor
     return locked, anchor
 
 
@@ -90,7 +100,17 @@ def estimate_timing(
         beats = np.arange(0, duration + 0.5, 0.5)
         return TimingMap(120, beats.tolist(), beats[::4].tolist(), [TempoSegment(0, 120)], 4, 0)
 
-    lock = steady_pulse(transients, weights, global_bpm, duration)
+    # Autocorrelation can favor cross-rhythms (e.g. a three-eighth-note
+    # repeat). Check the next strong pulse candidates for phase coherence
+    # before interpreting a failed lock as changes of tempo.
+    ranked = np.argsort(strength * prior)[::-1]
+    lock = None
+    for index in ranked[:5]:
+        if index != ranked[0] and strength[index] < .65 * strength[ranked[0]]:
+            continue
+        lock = steady_pulse(transients, weights, float(bpms[index]), duration)
+        if lock:
+            break
     if lock:
         bpm, anchor = lock
         period = 60 / bpm
