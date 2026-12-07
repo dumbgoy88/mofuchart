@@ -2,7 +2,44 @@
 
 The CLI generates a native Project Heartbeat song folder with five charted difficulties, converted local audio, Markdown and JSON reports, and a text "listen" grid per difficulty. It supports cached analysis, BPM and offset overrides, eight charting styles with automatic selection, deterministic seeds, batch generation, validation, an officialness evaluator calibrated on 1,054 official Mega Mix+ charts, **EXPERIMENTAL** Mega Mix+ and PPD exports, editable-library installation, safe uninstall, and Steam discovery.
 
-## Acceptance run
+## Two-song acceptance run
+
+Both five-tier Project Heartbeat exports validate, and `mofuchart evaluate` reports zero playability flags across all ten charts. The installed files match the exports by SHA-256 under the existing IDs `doggirl-anthem-Remix-14efc1f4` and `無重力で-ね-4dc27fc8`. Both use CPU Demucs and the v8 analysis cache. The game and GUI stayed closed during the headless run. Playtesting remains pending.
+
+- **Tempo.** The remix tracks at **188.000 BPM in 4/4** with the first positive downbeat at **320 ms**. The old 126.488 BPM was the dominant segment of a 19-segment fallback. With a free offset for each trial, 126 and 126.5 BPM both had weighted beat-phase coherence below .009, versus .097 for 188 BPM. At 188 the eighth-note phase differed by 1.4 ms from the first to the last eighth of the recording. The selected bar phase had the strongest mean low-frequency attack of the four beat positions. 無重力で（ね！） fits **135.000 BPM** with the first positive downbeat at **100 ms** and 1.1 ms of eighth-note phase drift by the same test. Snapping now requires a new offset fit and at most 10 ms of added drift.
+- **Structure and repetition.** The old 0–22.7 s intro grouping blurred several passages into a chorus cluster. The new 0–8.0 s opening has its own cluster, with recurring sections around 34.8 and 136.9 s, and around 51.4, 102.5 and 173.9 s. Clustering compares harmonic motion, spectral balance and vocal activity with every member of a candidate cluster. With a coherent beat lattice, repeat rhythm matching on the remix improved from 0–9% Jaccard to 96–100%. Three shared onsets within the same phrase on both sides are enough to compare a formation. The remix Easy has no repeat meeting that condition. Reused shapes also compete with spacing and approach clearance when choosing a layout.
+- **Percussion and source attribution.** All tiers prefer supported vocal or melody attacks while the voice is active. Percussion fills spaces in the vocals and can mark strong downbeats. The previous ghost notes were mostly slots labeled as vocals from mix energy even when a vocal stem attack was farther than 50 ms. Candidates now use the measured stem for attribution and record legato pitch changes separately. The current exports have zero notes flagged by the assigned-source ghost metric.
+- **Playfield.** Hard and Extreme snapshots were rendered offscreen and reviewed against *Just Be Friends* (pv_066, 128 BPM, the original tempo estimate) and *Marginal* (pv_012, 190 BPM). The remix's Hard targets in the outer 10% fell from 5 to 0 and Extreme from 16 to 0. Its Hard and Extreme screen crowding fell from 0.4% and 0.7% to 0%. Extreme chords keep 192 px between their two targets. The layout compares incoming paths using their actual approach angles, including within a phrase.
+
+Before values come from the two prior exports at `eeb6c8a`. Onsets, repeat shapes and officialness are measured on both exports by the current evaluator. Drum-only capture counts strong drum attacks in sung passages without a nearby vocal attack. Ghost notes are from the audio-alignment reports generated with each export. Auto style moved from `classic-diva` to `technical` on the remix and from `denpa-chaos` to `vocal-focus` on 無重力で（ね！）.
+
+### doggirl anthem (Remix)
+
+| Tier | Onsets | Stars | Drum-only capture | Ghost notes | Repeat shapes | Officialness |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Easy | 284 → 305 | 3 → 3 | 17.9% → 2.6% | 2.1% → 0.0% | — → — | 78.1 → 73.9 |
+| Normal | 387 → 413 | 4 → 4.5 | 20.5% → 2.6% | 3.4% → 0.0% | — → 3/3 | 72.1 → 81.4 |
+| Hard | 485 → 486 | 5.5 → 5.5 | 20.5% → 5.1% | 3.5% → 0.0% | — → 7/8 | 76.6 → 79.6 |
+| Extreme | 618 → 590 | 7.5 → 8 | 23.1% → 5.1% | 3.4% → 0.0% | 2/2 → 6/13 | 75.9 → 78.1 |
+| Extra Extreme | 634 → 612 | 8 → 8.5 | 30.8% → 5.1% | 3.3% → 0.0% | 1/1 → 3/13 | 73.4 → 76.3 |
+
+The earlier report showed no repeat shapes because it matched against the intro and required at least four shared onsets. The current evaluator finds a few three-onset matches even on that export.
+
+### 無重力で（ね！）
+
+| Tier | Onsets | Stars | Drum-only capture | Ghost notes | Repeat shapes | Officialness |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Easy | 297 → 282 | 3 → 3 | 11.4% → 2.3% | 1.4% → 0.0% | 3/3 → 3/3 | 85.2 → 82.6 |
+| Normal | 409 → 385 | 4 → 4 | 27.3% → 20.4% | 1.0% → 0.0% | 20/21 → 12/12 | 79.7 → 80.5 |
+| Hard | 508 → 480 | 5.5 → 5.5 | 38.6% → 31.8% | 1.0% → 0.0% | 16/21 → 13/14 | 80.5 → 80.9 |
+| Extreme | 587 → 545 | 8 → 7.5 | 56.8% → 31.8% | 1.5% → 0.0% | 19/26 → 5/14 | 76.7 → 81.5 |
+| Extra Extreme | 612 → 572 | 8.5 → 8 | 56.8% → 34.1% | 1.5% → 0.0% | 11/28 → 2/14 | 71.7 → 75.2 |
+
+The first song's upper tiers use fewer onsets and repeat fewer formations after the stricter clustering. The new Extreme and Extra Extreme land at 2.82 and 2.96 onsets/s, near the official tier medians of 2.85 and 2.91.
+
+Headless verification with Python 3.12 and ffmpeg used `uv sync --locked --extra gui --extra demucs` and `QT_QPA_PLATFORM=offscreen uv run --locked --extra gui --extra demucs pytest -q` (54 passed).
+
+## Earlier acceptance run
 
 - Title **無重力で（ね！）** · Artist **惑世いと** · Composer **可ラッカ**
 - 193.51 seconds · 134.999 BPM · 4/4 · cached CPU Demucs htdemucs analysis (v7)
