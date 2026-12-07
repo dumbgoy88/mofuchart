@@ -17,11 +17,11 @@ For optional vocal, drum, bass, and other stems, run `uv sync --extra demucs`. T
 ## Desktop studio (GUI)
 
 ```sh
-uv sync --locked --extra gui
-uv run --extra gui mofuchart-gui
+uv sync --locked --extra gui --extra demucs
+uv run --locked --extra gui --extra demucs mofuchart-gui
 ```
 
-Add `--extra demucs` to both commands to keep stem separation. The studio always uses Demucs when it is installed. Mofu, the pixel puppy in the corner, shows whether it is idle, thinking, working, happy, or stuck. Dark mode is remembered between runs.
+Keep `--extra demucs` in both commands. Syncing only the `gui` extra uninstalls Demucs, which disables stem separation and `--note-source vocals`. The studio always uses Demucs when it is installed. Mofu, the pixel puppy in the corner, shows whether it is idle, thinking, working, happy, or stuck. Dark mode is remembered between runs.
 
 | Song studio (light) | Song studio (dark) |
 | --- | --- |
