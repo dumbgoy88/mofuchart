@@ -1,13 +1,15 @@
 # Testing
 
 ```sh
-uv sync --locked
-uv run --locked pytest -q
+uv sync --locked --extra gui --extra demucs --extra lyrics
+QT_QPA_PLATFORM=offscreen uv run --locked --extra gui --extra demucs --extra lyrics pytest -q
 ```
 
 The tests create local synthetic WAVs with click trains, a 120-to-150 BPM transition, syncopation, a two-pitch sine melody, and silence. They check BPM within 1 BPM and beat placement within 20 ms on the click fixtures. The suite also exercises analysis caching and overrides, deterministic generation, difficulty ordering, native export and schema checks, validation failures, installation and safe uninstall in a temporary directory, and Steam VDF parsing.
 
 `tests/test_vocal_source.py` uses a synthetic vowel envelope and stem attacks to verify gain-independent gating with hysteresis, weak echo and unpitched drum rejection, and quarter-grid accompaniment fills in extended vocal gaps. It also checks Hard's one-face phrases, nested anchors, and source alignment on the five-tier ladder. The full suite passed 58 tests with Python 3.12, ffmpeg, both extras, and `QT_QPA_PLATFORM=offscreen`.
+
+`tests/test_syllables.py` synthesizes pitched vowels with short gaps, legato glides, and an exponential reverb tail. It checks known and imprecise word spans, acoustic-only detection, melisma duration, lyric alignment, Japanese morae, analysis-cache keys, eighth-note Hard, and the syllable metrics. The Whisper tests use an in-memory stand-in and verify mono float32 PCM at 16 kHz. The full headless suite passed 67 tests.
 
 `tests/test_motifs_and_grids.py` builds `Analysis` objects directly from synthetic attack lists at 120 BPM, so chart-engine rules can be checked without decoding audio. It verifies that each beat uses one grid (16ths or triplets, never both), that straight music gets no triplets below Extreme, and that a repeated chorus keeps its rhythm (Jaccard ≥ 0.9), at least 70% of its face relations, and its geometry, mirrored or rotated in some seeds and not in every one. It also checks that slides never share a timestamp with a face, never sit in a sung run, and that no face hit falls inside a slide chain. The evaluator's new flags (face during chain, sixteenth alternation below Extreme), ghost-note and stem-error metrics, and the listen grid are covered as well.
 
@@ -35,22 +37,23 @@ The doggirl remake uses the existing 188 BPM beat grid and local audio. The orig
 
 ```sh
 export QT_QPA_PLATFORM=offscreen
-uv sync --locked --extra gui --extra demucs
-uv run --locked --extra gui --extra demucs pytest -q
-uv run --locked --extra gui --extra demucs mofuchart generate \
+uv sync --locked --extra gui --extra demucs --extra lyrics
+uv run --locked --extra gui --extra demucs --extra lyrics pytest -q
+uv run --locked --extra gui --extra demucs --extra lyrics mofuchart generate \
   '/home/dumbgoy/Music/mofuchart/doggirl anthem (Remix) [JxtZ6yQQ3ec].opus' \
   --title 'doggirl anthem (Remix)' --artist 'astrid, zombAe, milkypossum' --vocalist astrid \
-  --note-source vocals --separation demucs --difficulty all --seed 0 --style technical --density 1 \
+  --note-source vocals --separation demucs --difficulty all --seed 3 --style technical --density 1.04 \
+  --bpm 188 --offset 320 --lyrics output/syllable-acceptance/doggirl-lyrics.txt \
   --preview-image output/acceptance-before/vocal-mode/doggirl-anthem-Remix-14efc1f4/preview_image.jpg \
   --background-image output/acceptance-before/vocal-mode/doggirl-anthem-Remix-14efc1f4/background_image.jpg \
   --out output --force
-uv run --locked --extra gui --extra demucs mofuchart validate output/doggirl-anthem-Remix-14efc1f4
-uv run --locked --extra gui --extra demucs mofuchart evaluate output/doggirl-anthem-Remix-14efc1f4
+uv run --locked --extra gui --extra demucs --extra lyrics mofuchart validate output/doggirl-anthem-Remix-14efc1f4
+uv run --locked --extra gui --extra demucs --extra lyrics mofuchart evaluate output/doggirl-anthem-Remix-14efc1f4
 for tier in hard extreme; do
-  uv run --locked --extra gui --extra demucs python tools/playfield_snapshots.py ph \
-    output/doggirl-anthem-Remix-14efc1f4 "$tier" "output/snapshots/doggirl-vocals-$tier.png" \
-    0.32,34.79,51.38,102.44,173.94,192.0
+  uv run --locked --extra gui --extra demucs --extra lyrics python tools/playfield_snapshots.py ph \
+    output/doggirl-anthem-Remix-14efc1f4 "$tier" "output/snapshots/doggirl-syllables-$tier.png" \
+    0.32,2.87,5.106,12.766,26.489,40.532,51.38,173.94
 done
 ```
 
-Review the per-tier source attribution in `quality.md` and the playfield PNGs in `output/snapshots/`. The Hard chart has straight lines and consistent faces within phrases, and the Extreme snapshots show closer 16th-note patterns and stacked chords. The installation check compared `hard.json` with `cmp` and verified all installed file checksums.
+The lyric text file is local to the acceptance run. Omit `--lyrics` and choose a separate `--out` folder to compare transcription alone. Set `HF_HUB_OFFLINE=1` to reproduce the run with cached `large-v3`. Review the first 45 seconds in `listen/hard.txt` against the transcript and separated voice. An assigned note shows its timing difference in milliseconds. A dot indicates an omitted syllable. Inspect the headless Hard and Extreme playfield PNGs in `output/snapshots/`. Verify the installed `hard.json` with `cmp`.

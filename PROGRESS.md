@@ -2,7 +2,27 @@
 
 The CLI generates a native Project Heartbeat song folder with five charted difficulties, converted local audio, Markdown and JSON reports, and a text "listen" grid per difficulty. It supports cached analysis, BPM and offset overrides, eight charting styles with automatic selection, deterministic seeds, batch generation, validation, an officialness evaluator calibrated on 1,054 official Mega Mix+ charts, **EXPERIMENTAL** Mega Mix+ and PPD exports, editable-library installation, safe uninstall, and Steam discovery.
 
-## Vocal-source remake of doggirl anthem (Remix)
+## Syllable-timed vocal charts
+
+Vocal mode combines Whisper word spans with vocal-band flux, energy dips, and pitch and voicing evidence. The v10 cache keeps separated voice and raw transcription. The v13 cache keeps the fitted syllable timing by audio, model, language override, and lyric text. English uses dictionary pronunciation and stress where available. Japanese reassembles Whisper's word fragments and counts morae. The acoustic detector also covers strong attacks in long gaps in the transcript.
+
+The installed doggirl remake used CPU int8 large-v3, the supplied lyrics, the 188 BPM grid at 320 ms, and technical style at density 1.04. Seed 3 passed the layout checks at that density. The lyric-assisted version matched 98.4% of the supplied token sequence by sequence alignment, compared with 84.3% from the transcript alone. Hard word-start recall rose from 67.6% to 68.3%. Extreme and Extra Extreme syllable recall rose from 74.7% and 78.6% to 75.6% and 79.5%.
+
+| Tier | Notes | Stars | Syllable recall | Note-on-syllable precision | Word-start recall | Drum capture | Officialness |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Easy | 304 | 3 | 37.7% | 100% | 41.9% | 1.7% | 75.9 |
+| Normal | 418 | 4.5 | 51.3% | 100% | 57.3% | 2.9% | 83.1 |
+| Hard | 520 | 5.5 | 63.9% | 100% | 68.3% | 5.8% | 76.5 |
+| Extreme | 683 | 7.5 | 75.6% | 100% | 80.6% | 5.8% | 77.7 |
+| Extra Extreme | 747 | 8.5 | 79.5% | 100% | 83.4% | 5.8% | 74.0 |
+
+The chart detects 848 syllables and 747 word starts. The full eighth grid can reach 598 of those word starts within ±50 ms before selection, about 80%. Both upper tiers fell short of 90% syllable recall under the density, burst and phrase limits. Audio review used the separated stem's onset evidence and the first 45 seconds of the text report. The opening's second bark has an attack at 329 ms and a Hard note at 320 ms. The first detected syllable falls before the first playable chart slot. Listening and live playtesting remain open.
+
+All tiers passed validation and the exported playability checks. Headless Hard and Extreme snapshots were reviewed at eight points including the opening and verse. The installer replaced `doggirl-anthem-Remix-14efc1f4`. `cmp` confirmed the installed Hard chart and all nine installed files matched the export by SHA-256.
+
+The scratch run for 無重力で（ね！） used large-v3 with the Japanese override, the 135 BPM grid at 100 ms, vocal-focus style, and seed 1. It detected 488 syllables and 141 word starts. All tiers validated. Syllable recall was 52.7%, 65.2%, 65.4%, 94.3%, and 93.0% from Easy through Extra Extreme. Precision was 99.6–99.8%. Hard word-start recall was 64.5%. Hard and Extra Extreme were below their star targets at 4.5 and 7.5 stars. The installed Japanese folder retained its pre-install checksums.
+
+## Earlier vocal-source remake of doggirl anthem (Remix)
 
 The five-tier remake uses Demucs and the v9 analysis cache, with technical style, density 1, seed 0 and the same 188 BPM grid. The default source mix remains available through `--note-source auto`. Vocal mode uses the stem's own smoothed level to detect singing, rejects weak attacks and unpitched drum leakage, and charts legato pitch changes and sustained vowels. Hard uses straight eighth-note phrases with one face and has 22 holds, zero sixteenth gaps and zero crowding.
 

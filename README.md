@@ -14,14 +14,16 @@ uv sync
 
 For optional vocal, drum, bass, and other stems, run `uv sync --extra demucs`. The extra uses CPU PyTorch wheels on Linux. Demucs downloads its model on first use. The default `--separation auto` uses Demucs when installed and HPSS otherwise. Use `--separation hpss` to select the lightweight backend explicitly.
 
+Add `--extra lyrics` alongside `--extra demucs` to estimate syllables from local Whisper transcription and the vocal stem. MofuChart uses CPU int8 inference, prefers a cached multilingual model, and downloads `small` on first use when needed. The default without the extra estimates voiced syllables acoustically.
+
 ## Desktop studio (GUI)
 
 ```sh
-uv sync --locked --extra gui --extra demucs
-uv run --locked --extra gui --extra demucs mofuchart-gui
+uv sync --locked --extra gui --extra demucs --extra lyrics
+uv run --locked --extra gui --extra demucs --extra lyrics mofuchart-gui
 ```
 
-Keep `--extra demucs` in both commands. Syncing only the `gui` extra uninstalls Demucs, which disables stem separation and `--note-source vocals`. The studio always uses Demucs when it is installed. Mofu, the pixel puppy in the corner, shows whether it is idle, thinking, working, happy, or stuck. Dark mode is remembered between runs.
+Keep the extras you use in both commands. The studio always uses Demucs when installed. In **Vocals** mode, **Lyrics file** accepts a local UTF-8 text file. The model and language fields accept the same settings as the CLI. Mofu, the pixel puppy in the corner, shows whether it is idle, thinking, working, happy, or stuck. Dark mode is remembered between runs.
 
 | Song studio (light) | Song studio (dark) |
 | --- | --- |
@@ -58,13 +60,14 @@ uv run mofuchart --help
 uv run mofuchart generate --help
 ```
 
-After installing the optional extra, add `--extra demucs` to `uv run` so it retains the extra. You can also use `.venv/bin/mofuchart` directly.
+Pass the extras you use to `uv run` so it retains them. You can also use `.venv/bin/mofuchart` directly.
 
 Outputs go in `output/<title>-<audio-hash>/`. Use `--out` to choose the parent directory and `--force` to regenerate an existing output. Each song has `quality.md` and `quality.json`, plus `listen/<difficulty>.txt` text grids that place every bar's notes next to voice activity and raw vocal and drum attacks. To set a constant grid manually, use `--bpm 135 --offset 120`, where the offset is the first downbeat in milliseconds. `analyze --json` prints the cached analysis, with any overrides applied.
 
 ```sh
 uv run mofuchart generate 'track.flac' --difficulty hard,extra-extreme --style vocal-focus --density 0.9 --seed 42
-uv run --locked --extra demucs mofuchart generate 'track.flac' --separation demucs --note-source vocals
+uv run --locked --extra demucs --extra lyrics mofuchart generate 'track.flac' \
+  --separation demucs --note-source vocals --lyrics 'track.txt'
 uv run mofuchart batch ./audio --out ./output --style classic-diva
 uv run mofuchart validate ./output/SONG_ID
 uv run mofuchart install ./output/SONG_ID
@@ -75,7 +78,11 @@ uv run mofuchart steam
 
 The eight styles set the default weights for vocal emphasis, instrumental emphasis, density, holds, slides, multi-notes, and complexity. Each weight accepts an override from 0 to 3. Use the same seed, audio analysis backend, and settings to reproduce the generated chart.
 
-`--note-source vocals` is available in `generate`, `batch`, and the studio's **Note source** selector. It requires Demucs and charts cleaned vocal-stem attacks and legato pitch changes. Sustained pitches can become holds. After about two bars of vocal-stem quiet, the chart can fill the gap with sparse attacks from the accompaniment. Hard uses an eighth-note grid and one face per straight phrase. The default `auto` preserves the style's usual source mix. The quality report counts vocal-stem notes within ±50 ms of their source attack and lists the share of notes placed as instrumental fills.
+`--note-source vocals` requires Demucs. It follows syllable onsets and can turn sustained syllables into holds. Easy and Normal favor word starts and stress. Hard uses an eighth-note grid and one face per straight phrase. The upper tiers can use sixteenths or triplets when the vocal timing supports them. All tiers keep their playability limits and star targets. After at least two bars of vocal-stem quiet, the chart can add sparse accompaniment hits. The default `auto` uses the style's usual source mix.
+
+Use `--vocal-model large-v3` to select a different model or pass a local Whisper model directory. `--vocal-language en` or `--vocal-language ja` overrides automatic language detection. English readings use pronunciation and stress when available. Japanese readings use kana morae. `--lyrics FILE` uses local line breaks and text to correct the transcript. In a batch it applies to every file in that invocation.
+
+`quality.json` and `quality.md` report syllable recall, note-on-syllable precision, and word-start recall within ±50 ms of detected timing. Instrumental fills count toward the precision denominator. Each `listen/<difficulty>.txt` includes a lyric and timing view above the beat grids. The local analysis cache contains the separated voice and transcript measurements, and `listen/` can contain supplied lyrics. Share the validated song files or use the installer to copy the game files.
 
 Install copies a validated song into Project Heartbeat's `editor_songs` directory. Use `--data-dir` if the game uses a custom content directory. Installation requires `--force` when a folder already exists. Uninstall uses a manifest and preserves files that were added or edited after install.
 
