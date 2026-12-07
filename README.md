@@ -64,6 +64,7 @@ Outputs go in `output/<title>-<audio-hash>/`. Use `--out` to choose the parent d
 
 ```sh
 uv run mofuchart generate 'track.flac' --difficulty hard,extra-extreme --style vocal-focus --density 0.9 --seed 42
+uv run --locked --extra demucs mofuchart generate 'track.flac' --separation demucs --note-source vocals
 uv run mofuchart batch ./audio --out ./output --style classic-diva
 uv run mofuchart validate ./output/SONG_ID
 uv run mofuchart install ./output/SONG_ID
@@ -73,6 +74,8 @@ uv run mofuchart steam
 ```
 
 The eight styles set the default weights for vocal emphasis, instrumental emphasis, density, holds, slides, multi-notes, and complexity. Each weight accepts an override from 0 to 3. Use the same seed, audio analysis backend, and settings to reproduce the generated chart.
+
+`--note-source vocals` is available in `generate`, `batch`, and the studio's **Note source** selector. It requires Demucs and charts cleaned vocal-stem attacks and legato pitch changes. Sustained pitches can become holds. After about two bars of vocal-stem quiet, the chart can fill the gap with sparse attacks from the accompaniment. Hard uses an eighth-note grid and one face per straight phrase. The default `auto` preserves the style's usual source mix. The quality report counts vocal-stem notes within ±50 ms of their source attack and lists the share of notes placed as instrumental fills.
 
 Install copies a validated song into Project Heartbeat's `editor_songs` directory. Use `--data-dir` if the game uses a custom content directory. Installation requires `--force` when a folder already exists. Uninstall uses a manifest and preserves files that were added or edited after install.
 

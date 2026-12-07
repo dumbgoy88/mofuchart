@@ -2,9 +2,25 @@
 
 The CLI generates a native Project Heartbeat song folder with five charted difficulties, converted local audio, Markdown and JSON reports, and a text "listen" grid per difficulty. It supports cached analysis, BPM and offset overrides, eight charting styles with automatic selection, deterministic seeds, batch generation, validation, an officialness evaluator calibrated on 1,054 official Mega Mix+ charts, **EXPERIMENTAL** Mega Mix+ and PPD exports, editable-library installation, safe uninstall, and Steam discovery.
 
+## Vocal-source remake of doggirl anthem (Remix)
+
+The five-tier remake uses Demucs and the v9 analysis cache, with technical style, density 1, seed 0 and the same 188 BPM grid. The default source mix remains available through `--note-source auto`. Vocal mode uses the stem's own smoothed level to detect singing, rejects weak attacks and unpitched drum leakage, and charts legato pitch changes and sustained vowels. Hard uses straight eighth-note phrases with one face and has 22 holds, zero sixteenth gaps and zero crowding.
+
+| Tier | Notes | Stars | Vocal-sourced | Instrumental fills | Drum capture | Ghosts | Officialness |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Easy | 305 → 289 | 3 → 3 | 39.3% → 99.3% | 0% → 0% | 2.6% → 1.6% | 0% → 0% | 73.9 → 76.1 |
+| Normal | 415 → 398 | 4.5 → 4.5 | 40.2% → 99.5% | 0% → 0% | 2.6% → 1.6% | 0% → 0% | 81.4 → 79.8 |
+| Hard | 494 → 495 | 5.5 → 5.5 | 37.0% → 99.2% | 0% → 0% | 5.1% → 4.0% | 0% → 0% | 79.7 → 77.6 |
+| Extreme | 642 → 614 | 8 → 7.5 | 34.4% → 99.4% | 0% → 0% | 5.1% → 4.8% | 0% → 0% | 78.2 → 76.9 |
+| Extra Extreme | 688 → 658 | 8.5 → 8.5 | 33.3% → 99.4% | 0% → 0% | 5.1% → 6.3% | 0% → 0% | 76.4 → 76.6 |
+
+Note totals count both targets in chords and omit slide-chain links. Vocal-sourced notes have a motivating vocal-stem attack within ±50 ms. Legato pitch changes are counted separately as pitch evidence. The before figures were reproduced from v8 and checked against the original chart JSON. Drum capture uses each mode's vocal gate. The only quiet stretch over two bars was the closing fade after 194.1 s, with no eligible accompaniment attacks. Synthetic coverage verifies fills in active instrumental gaps.
+
+All five tiers validate and have zero crowding and zero playability flags. Hard and Extreme were reviewed using offscreen snapshots. The remake replaced `doggirl-anthem-Remix-14efc1f4` in the Project Heartbeat editor library. All nine installed files match the export, including a byte-for-byte comparison of `hard.json`. The other installed song passed the pre-install checksums. Live playtesting and listening assessment of the separated vocal attacks remain open.
+
 ## Two-song acceptance run
 
-Both five-tier Project Heartbeat exports validate, and `mofuchart evaluate` reports zero playability flags across all ten charts. The installed files match the exports by SHA-256 under the existing IDs `doggirl-anthem-Remix-14efc1f4` and `無重力で-ね-4dc27fc8`. Both use CPU Demucs and the v8 analysis cache. The game and GUI stayed closed during the headless run. Playtesting remains pending.
+In the earlier two-song run, both five-tier Project Heartbeat exports validated, and `mofuchart evaluate` reported zero playability flags across all ten charts. The installed files matched the exports by SHA-256 under the existing IDs `doggirl-anthem-Remix-14efc1f4` and `無重力で-ね-4dc27fc8`. Both used CPU Demucs and the v8 analysis cache. The game and GUI stayed closed during the headless run.
 
 - **Tempo.** The remix tracks at **188.000 BPM in 4/4** with the first positive downbeat at **320 ms**. The old 126.488 BPM was the dominant segment of a 19-segment fallback. With a free offset for each trial, 126 and 126.5 BPM both had weighted beat-phase coherence below .009, versus .097 for 188 BPM. At 188 the eighth-note phase differed by 1.4 ms from the first to the last eighth of the recording. The selected bar phase had the strongest mean low-frequency attack of the four beat positions. 無重力で（ね！） fits **135.000 BPM** with the first positive downbeat at **100 ms** and 1.1 ms of eighth-note phase drift by the same test. Snapping now requires a new offset fit and at most 10 ms of added drift.
 - **Structure and repetition.** The old 0–22.7 s intro grouping blurred several passages into a chorus cluster. The new 0–8.0 s opening has its own cluster, with recurring sections around 34.8 and 136.9 s, and around 51.4, 102.5 and 173.9 s. Clustering compares harmonic motion, spectral balance and vocal activity with every member of a candidate cluster. With a coherent beat lattice, repeat rhythm matching on the remix improved from 0–9% Jaccard to 96–100%. Three shared onsets within the same phrase on both sides are enough to compare a formation. The remix Easy has no repeat meeting that condition. Reused shapes also compete with spacing and approach clearance when choosing a layout.
