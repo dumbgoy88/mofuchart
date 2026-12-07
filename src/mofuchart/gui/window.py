@@ -258,6 +258,14 @@ class MainWindow(QMainWindow):
             self.note_source.addItem("Vocals · requires Demucs" if source == "vocals" else "Auto", source)
         self.note_source.setAccessibleName("Note source")
         source_form.addRow("Note source", self.note_source)
+        self.lyrics = QLineEdit(placeholderText="Optional UTF-8 text file")
+        self.vocal_model = QLineEdit(placeholderText="Automatic")
+        self.vocal_language = QLineEdit(placeholderText="Detect automatically")
+        source_form.addRow("Lyrics file", self.lyrics)
+        source_form.addRow("Whisper model", self.vocal_model)
+        source_form.addRow("Vocal language", self.vocal_language)
+        self.note_source.currentIndexChanged.connect(self.update_vocal_fields)
+        self.update_vocal_fields()
         chart_layout.addLayout(source_form)
         difficulties = QHBoxLayout()
         self.difficulties = {}
@@ -533,6 +541,10 @@ class MainWindow(QMainWindow):
         return (self.bpm.value() if self.override_bpm.isChecked() else None,
                 self.offset.value() if self.override_offset.isChecked() else None)
 
+    def update_vocal_fields(self):
+        for field in (self.lyrics, self.vocal_model, self.vocal_language):
+            field.setEnabled(self.note_source.currentData() == "vocals")
+
     def options(self):
         bpm, offset = self.timing_options()
 
@@ -549,6 +561,7 @@ class MainWindow(QMainWindow):
             tuple(name for name, check in self.difficulties.items() if check.isChecked()),
             self.profile.currentData(), {key: slider.value() / 100 for key, slider in self.sliders.items()},
             seed, bpm, offset, self.format.currentData(), self.note_source.currentData(),
+            self.lyrics.text().strip(), self.vocal_model.text().strip(), self.vocal_language.text().strip(),
         )
 
     def restore_options(self, options):
@@ -561,6 +574,8 @@ class MainWindow(QMainWindow):
         self.apply_profile()
         self.format.setCurrentIndex(max(0, self.format.findData(options.get("format", "heartbeat"))))
         self.note_source.setCurrentIndex(max(0, self.note_source.findData(options.get("note_source", "auto"))))
+        for key in ("lyrics", "vocal_model", "vocal_language"):
+            getattr(self, key).setText(options.get(key) or "")
         for key, value in options["weights"].items():
             if key in self.sliders:
                 self.sliders[key].setValue(round(value * 100))

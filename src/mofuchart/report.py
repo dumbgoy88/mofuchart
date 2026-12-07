@@ -69,6 +69,10 @@ def write_report(
         "title": song["title"], "duration": analysis.duration, "audio_hash": analysis.audio_hash,
         "loudness_lufs": analysis.loudness, "style": style, "seed": seed, "separation": analysis.separation,
         "note_source": note_source,
+        "vocal_timing": analysis.vocal_timing,
+        "vocal_language": analysis.vocal_language,
+        "detected_syllables": len(analysis.syllables) if analysis.syllables is not None else None,
+        "detected_word_starts": sum(part.word_start for part in analysis.syllables or ()),
         "bpm": analysis.timing.bpm, "meter": f"{analysis.timing.meter}/4",
         "tempo_segments": [asdict(segment) for segment in analysis.timing.segments],
         "beat_tracking_confidence": analysis.timing.confidence,
@@ -103,9 +107,21 @@ def write_report(
             f"{percent(m['instrumental_fill_share'])} | {percent(m['vocal_alignment'])} | {percent(m['vocal_coverage'])} | "
             f"{reuse(summary)} | {result['officialness']:.1f} |"
         )
+    if analysis.syllables is not None:
+        lines.extend([
+            "", f"Vocal timing used {analysis.vocal_timing} and found {len(analysis.syllables)} syllables.", "",
+            "| Difficulty | Syllable recall | Note-on-syllable precision | Word-start recall |",
+            "| --- | ---: | ---: | ---: |",
+            *[f"| {name.title()} | {percent(m['syllable_recall'])} | "
+              f"{percent(m['note_on_syllable_precision'])} | {percent(m['word_start_recall'])} |"
+              for name, m in metrics.items()],
+            "", "These measurements use a ±50 ms window around estimated syllables. "
+            "Precision counts instrumental fills in its denominator.",
+        ])
     lines.extend([
         "", "Stem error is the median distance from each note to the nearest raw attack of the stem that "
-        "motivated it (vocals, drums, bass, other, mix, or a voiced pitch step). Ghost notes have no "
+        "motivated it (vocals, drums, bass, other, mix, or a voiced pitch step). In vocal mode the "
+        "vocal reference is the estimated syllable timing. Ghost notes have no "
         "attack of that stem within ±50 ms. Vocal-sourced share counts notes attributed to the vocal stem "
         "and within ±50 ms of one of its attacks. Legato pitch changes are reported separately as pitch evidence. "
         "Instrumental fill share counts notes placed by vocal mode in extended gaps. "

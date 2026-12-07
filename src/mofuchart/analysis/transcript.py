@@ -10,6 +10,7 @@ from dataclasses import asdict, replace
 from difflib import SequenceMatcher
 from functools import cache
 from importlib.util import find_spec
+from itertools import groupby
 from math import gcd
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from . import VERSION, cache_directory, read_json, write_json
 from .models import Analysis, Syllable, VocalWord
 from .syllables import acoustic_syllables, measure, syllables_from_words, with_sustains
 
-SYLLABLE_VERSION = "v11"
+SYLLABLE_VERSION = "v13"
 JAPANESE = re.compile(r"[ぁ-ゖァ-ヺー一-龯々]")
 KANA = re.compile(r"[ぁ-ゖァ-ヺー]")
 SMALL_KANA = "ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ"
@@ -140,13 +141,45 @@ def word_reading(text: str, language: str) -> list[tuple[str, bool]]:
 def split_reading(surface: str, groups, count: int) -> list[str]:
     if count <= 1:
         return [surface]
-    cuts = [group.start() for group in groups[1:count]]
+    cuts = [max(left.end(), right.start() - 1) for left, right in zip(groups, groups[1:count])]
     if len(cuts) != count - 1:
         # Pronunciation can contain more nuclei than spelling (e.g. a
         # contraction). Keep display fragments distinct from the word itself.
         return [surface] + ["·"] * (count - 1)
     starts = [0, *cuts, len(surface)]
     return [surface[a:b] for a, b in zip(starts, starts[1:])]
+
+
+def japanese_words(words: list[VocalWord]) -> list[VocalWord]:
+    """Reassemble compounds split by Whisper before looking up their readings."""
+    result = []
+    for (_, is_japanese), group in groupby(words, key=lambda word: (word.line, bool(JAPANESE.search(word.text)))):
+        parts = list(group)
+        if not is_japanese:
+            result.extend(parts)
+            continue
+        text = []
+        spans = []
+        for word in parts:
+            token = "".join(surface_tokens(word.text))
+            if not token:
+                continue
+            step = (word.end - word.start) / len(token)
+            for i, character in enumerate(token):
+                text.append(character)
+                spans.append((word.start + i * step, word.start + (i + 1) * step, word.confidence))
+        joined = "".join(text)
+        tokens = [part["orig"] for part in japanese_dictionary().convert(joined)]
+        if "".join(tokens) != joined:
+            result.extend(parts)
+            continue
+        start = 0
+        for token in tokens:
+            end = start + len(token)
+            result.append(VocalWord(token, spans[start][0], spans[end - 1][1], parts[0].line,
+                                    float(np.mean([p[2] for p in spans[start:end]]))))
+            start = end
+    return result
 
 
 def lyric_alignment(words: list[VocalWord], lyrics: str, language: str) -> list[VocalWord]:
@@ -260,6 +293,8 @@ def add_syllables(analysis: Analysis, get_voice, cached: bool, lyrics: str,
     if lyrics and not words:
         print("Vocal transcription is unavailable for the supplied lyrics. Estimating syllables acoustically.",
               file=sys.stderr)
+    if words and detected == "ja" and find_spec("pykakasi") is not None:
+        words = japanese_words(words)
     if words and lyrics:
         aligned = lyric_alignment(words, lyrics, detected)
         if aligned is words:

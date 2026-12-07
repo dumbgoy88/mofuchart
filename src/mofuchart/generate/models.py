@@ -33,3 +33,5 @@ class Event:
     melodic_attack: float = 0.
     pitch_error: float | None = None  # seconds, for a measured legato attack
     instrumental_fill: bool = False
+    syllable_index: int | None = None
+    syllable_primary: bool = True

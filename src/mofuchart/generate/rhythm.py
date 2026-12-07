@@ -90,13 +90,41 @@ def instrumental_gaps(analysis: Analysis, beats: np.ndarray) -> list[tuple[float
     return windows
 
 
+def quantize_syllables(analysis, grid, ternary_beats):
+    """Give each nucleus one fine-grid slot and, where supported, an eighth anchor."""
+    sub = np.tile(SUBDIVISIONS, len(ternary_beats))
+    triplet = (sub == 1/3) | (sub == 2/3)
+    valid = (sub == 0) | (triplet == np.repeat(ternary_beats, len(SUBDIVISIONS)))
+    fine = np.flatnonzero(valid)
+    eighths = np.flatnonzero(valid & ((sub == 0) | (sub == .5)))
+    grids = [(True, fine, grid[fine]), (False, eighths, grid[eighths])]
+    slots = {}
+    for index, part in enumerate(analysis.syllables):
+        for primary, choices, times in grids:
+            i = np.searchsorted(times, part.time)
+            nearest = choices[max(0, i - 1):i + 1]
+            slot = int(min(nearest, key=lambda cell: abs(grid[cell] - part.time)))
+            error = abs(grid[slot] - part.time)
+            if error > .0495:
+                continue
+            # A true eighth takes priority when nearby sixteenths collapse
+            # into the same slot. Resolve same-grid collisions by salience.
+            score = (.90 * primary + .44 * part.word_start + .22 * part.stressed
+                     + .22 * part.phrase_edge + .47 * part.confidence - 8 * error)
+            if slot not in slots or score > slots[slot][0]:
+                slots[slot] = (score, index, primary, error)
+    return slots
+
+
 def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[Event, float]]:
     beats = np.asarray(analysis.timing.beats)
     grid = (beats[:-1, None] + np.diff(beats)[:, None] * SUBDIVISIONS).ravel()
     if not grid.size:
         return []
     vocal_mode = profile.note_source == "vocals"
+    measured_syllables = vocal_mode and analysis.syllables is not None
     ternary_beats = beat_grids(analysis, beats, vocals_only=vocal_mode)
+    syllable_slots = quantize_syllables(analysis, grid, ternary_beats) if measured_syllables else {}
     gaps = instrumental_gaps(analysis, beats) if vocal_mode else []
     evidence = np.zeros((len(grid), 6))
     errors = np.full_like(evidence, np.inf)
@@ -124,6 +152,8 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
     for column, stem in enumerate(("vocals", "drums", "other", "bass"), 1):
         if vocal_mode and stem not in ("vocals", "other"):
             continue
+        if measured_syllables and stem == "vocals":
+            continue
         for time, strength in analysis.stem_onsets.get(stem, ()):
             if vocal_mode and stem == "other" and not any(start <= time < end for start, end in gaps):
                 continue
@@ -133,7 +163,7 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
     # Voiced note changes sometimes have no transient at all (legato singing).
     previous_pitch = last_step = None
     stride = max(1, round(.023 / analysis.feature_step))
-    for frame in range(0, len(analysis.intensity), stride):
+    for frame in (() if measured_syllables else range(0, len(analysis.intensity), stride)):
         time = frame * analysis.feature_step
         pitch = analysis.pitch[frame] if analysis.is_vocal(time) else None
         if pitch and previous_pitch:
@@ -143,6 +173,10 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
                     register(time - .012, np.array((0, 0, 0, 0, 0, min(1, abs(change) / 3))))
                     last_step = time
         previous_pitch = pitch
+
+    for slot, (_, index, _, error) in syllable_slots.items():
+        evidence[slot, 1] = analysis.syllables[index].confidence
+        errors[slot, 1] = error
 
     bars = analysis.timing.downbeats
     starts = [s.start for s in analysis.sections]
@@ -176,7 +210,7 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
                 continue
             if not fill:
                 melody = 0.
-        vocal = voice * (1. if voicing else .27)
+        vocal = voice * (1. if voicing or slot in syllable_slots else .27)
         percussion = .72 * drums + .28 * bass
         activity = analysis.intensity[analysis.frame(time + .045)]
         phrase_start = voicing and not analysis.is_vocal(time - .19)
@@ -205,6 +239,8 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
                       source=source, ternary=bool(ternary_beats[i]), melodic_attack=melody,
                       pitch_error=float(errors[slot, 5]) if pitch_attack else None,
                       instrumental_fill=fill)
+        if slot in syllable_slots:
+            _, event.syllable_index, event.syllable_primary, _ = syllable_slots[slot]
         result.append((event, score))
     # A phase heard in multiple audio occurrences becomes a more useful anchor.
     recurrence = Counter((e.motif, e.phase) for e, s in result if s >= .47)
@@ -246,9 +282,12 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     # Official charts use triplets almost only in swung songs (per-tier median
     # triplet share is zero, p90 ~39%). Hard keeps them for clearly swung music.
     vocal_mode = profile.note_source == "vocals"
+    measured_syllables = vocal_mode and analysis.syllables is not None
+    anchor_times = {event.time for event in anchors}
     triplets = rank >= 3 or (rank == 2 and not vocal_mode and swing_share(pool) >= .25)
     allowed = [(e, s) for e, s in pool if e.subdivision in difficulty.subdivisions
                and (triplets or e.subdivision not in (1/3, 2/3))
+               and (rank < 3 or e.syllable_primary or e.time in anchor_times)
                and (rank != 0 or e.subdivision == 0 or (analysis.stem_onsets and e.vocal > .50))]
     if vocal_mode:
         allowed = thin_fills(allowed, anchors, 2 if rank <= 2 else 1)
@@ -306,6 +345,15 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     lead, cover, fill = VOCAL_LEAD[rank]
     if analysis.stem_onsets.get("vocals"):
         scores += lead * voice - cover * sung * (1 - voice) - fill * ~sung
+    syllable_ids = np.array([-1 if e.syllable_index is None else e.syllable_index for e in events])
+    if measured_syllables:
+        for i in np.flatnonzero(syllable_ids >= 0):
+            part = analysis.syllables[syllable_ids[i]]
+            scores[i] += (
+                (1.10, .86, .82, .31, .31)[rank] * part.word_start
+                + (.73, .60, .31, .17, .17)[rank] * part.stressed
+                + .24 * part.phrase_edge + .34 * events[i].syllable_primary - 6.5 * events[i].error
+            )
     enabled = np.ones(len(events), dtype=bool)
     selected, accepted = [], []
     motif_hits = Counter()
@@ -342,6 +390,8 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
         region_load[regions[index]] += 1
         a, b = np.searchsorted(times, (time - difficulty.min_gap_ms + 1, time + difficulty.min_gap_ms))
         enabled[a:b] = False
+        if syllable_ids[index] >= 0:
+            enabled[syllable_ids == syllable_ids[index]] = False
         for window, limit in [(500, difficulty.burst), (1000, difficulty.peak),
                               (2000, round(prior.peak_2s * 2)), (4000, round(prior.peak_4s * 4))]:
             for start in range(max(0, i - limit + 1), min(i + 1, len(selected) - limit + 1)):
@@ -414,7 +464,8 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
         if not enabled.any():
             break
         add(int(np.argmax(np.where(enabled, selection, -np.inf))))
-    accepted = align_repeats(analysis, difficulty, events, np.asarray(base_scores), accepted, fixed)
+    if not measured_syllables:
+        accepted = align_repeats(analysis, difficulty, events, np.asarray(base_scores), accepted, fixed)
     return [events[index] for index in accepted]
 
 

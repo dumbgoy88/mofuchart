@@ -27,6 +27,7 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
     if not names:
         return {}
     analysis = for_note_source(analysis, profile.note_source)
+    measured_vocals = profile.note_source == "vocals" and analysis.syllables is not None
     highest_rank = max(DIFFICULTIES[name].rank for name in names)
     pool = candidates(analysis, profile, Random(f"{seed}:attacks"))
     anchors, result, ladder = [], {}, {}
@@ -54,6 +55,8 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
         ceiling = (prior_nps + .55 * (NPS_P90[difficulty.rank] - prior_nps)) * max(1., profile.density)
         if difficulty.rank == 4:
             ceiling = len(ladder[3]) / analysis.duration + .15 * profile.density
+        if measured_vocals and difficulty.rank >= 3 and profile.density >= 1:
+            density = ceiling
         floor = .60 * difficulty.target_nps
         for _ in range(4):
             selected = select_rhythm(analysis, difficulty, profile, pool, anchors, density)

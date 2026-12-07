@@ -59,7 +59,9 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
     chart = [e.time / 1000 for e in events]
     stems = {name: sorted(t for t, _ in values) for name, values in analysis.stem_onsets.items()}
     mix = sorted(on.time for on in analysis.onsets)
-    all_attacks = sorted(set(mix).union(*stems.values()))
+    raw_stems = (stems if analysis.syllables is None else
+                 {**stems, "vocals": [t for t, _ in analysis.vocal_stem_onsets]})
+    all_attacks = sorted(set(mix).union(*raw_stems.values()))
     vocal_attacks = [t for t in stems.get("vocals", []) if analysis.is_vocal(t + .045)]
     singing = [t for t in chart if analysis.is_vocal(t)]
     stem_alignment = {
@@ -84,8 +86,20 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
     sung_sources = [e for e in events if e.source in ("vocals", "pitch")]
     sections = analysis.sections
     edges = [(s.start, s.end) for s in sections if s.label in ("intro", "outro")]
+    syllables = sorted(part.time for part in analysis.syllables or ())
+    word_starts = [part.time for part in analysis.syllables or () if part.word_start]
     return {
         "window_ms": 50,
+        "syllable_recall": (
+            round(sum(close_to(chart, t) for t in syllables) / len(syllables), 4) if syllables else None
+        ),
+        "note_on_syllable_precision": (
+            round(sum(len(e.buttons) for e, t in zip(events, chart) if close_to(syllables, t)) / notes, 4)
+            if notes and analysis.syllables is not None else None
+        ),
+        "word_start_recall": (
+            round(sum(close_to(chart, t) for t in word_starts) / len(word_starts), 4) if word_starts else None
+        ),
         "raw_onset_alignment": round(sum(close_to(all_attacks, t) for t in chart) / len(chart), 4) if chart else None,
         "stem_alignment": stem_alignment,
         "vocal_sourced_share": round(vocal_notes / notes, 4) if notes and "vocals" in stems else None,

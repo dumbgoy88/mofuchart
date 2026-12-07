@@ -98,8 +98,10 @@ def syllables_from_words(
         previous = result[-1].time if result else -MIN_SPACING
         next_word = words[index + 1] if index + 1 < len(words) else None
         count = len(reading)
-        expected_span = min(max(count * MIN_SPACING, word.end - word.start), count * cadence * 1.6)
-        earliest = max(previous + MIN_SPACING, word.start - .095)
+        span = word.end - word.start
+        expected_span = min(max(count * MIN_SPACING, span), count * cadence * 1.6)
+        compressed = span < .065 * count
+        earliest = max(previous + MIN_SPACING, word.start - (.18 if compressed else .095))
         latest = min(max(word.end + .045, word.start + expected_span), len(score) * step)
         if next_word is not None:
             latest = min(latest, max(next_word.start + .038, word.start + count * MIN_SPACING))
@@ -108,14 +110,16 @@ def syllables_from_words(
         if hi - lo < 1:
             continue
         anchors = word.start + np.arange(count) * expected_span / count
-        if word.end - word.start > expected_span + .30:
-            # Re-anchor an implausibly long ASR span after a pause using the
-            # first clearly voiced attack within that span, when available.
-            usable = peak_frames[(peak_frames >= lo) & (peak_frames < hi)]
-            strong = usable[score[usable] >= .48]
-            if len(strong):
-                anchors += max(0., strong[0] * step - word.start)
         peaks = peak_frames[(peak_frames >= lo) & (peak_frames < hi)]
+        if compressed:
+            anchors -= .075
+        if span > expected_span + .17:
+            # Unreliable ASR spans can absorb an entire rest before a word.
+            # Keep a strong attack near the reported start when one exists.
+            nearby = peaks[abs(peaks * step - word.start) <= .10]
+            strong = peaks[score[peaks] >= .58]
+            if len(strong) and np.max(score[nearby], initial=0.) < .55:
+                anchors += max(0., strong[0] * step - word.start)
         frames = np.unique(np.r_[peaks, np.clip(np.rint(anchors / step).astype(int), lo, hi - 1),
                                  np.arange(lo, hi, max(1, spacing // 3))])
         voiced_after = maximum_filter1d(novelty.active[lo:hi], size=max(1, round(.080 / step)))
@@ -123,7 +127,7 @@ def syllables_from_words(
         if not len(frames):
             continue
         distance = abs(anchors[:, None] - frames * step)
-        tolerance = max(.065, min(.13, expected_span / count * .64))
+        tolerance = .105 if compressed else max(.065, min(.13, expected_span / count * .64))
         evidence = score[frames] + .09 * np.isin(frames, peaks)
         scores = evidence - .66 * (distance / tolerance) ** 1.35
         choices = best_peaks(frames, scores, spacing)

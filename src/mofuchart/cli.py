@@ -58,7 +58,10 @@ def generate_options(parser):
     parser.add_argument("--style", choices=("auto", *PROFILES), default="auto",
                         help="Auto compares arcade-style profiles when generating a full-length Extreme chart")
     parser.add_argument("--note-source", choices=NOTE_SOURCES, default="auto",
-                        help="Vocals follows the Demucs vocal stem with sparse fills in instrumental gaps")
+                        help="Vocals follows syllables with sparse fills in instrumental gaps")
+    parser.add_argument("--lyrics", type=Path, help="UTF-8 lyric text for vocal transcript alignment")
+    parser.add_argument("--vocal-model", help="Whisper size, Hugging Face repository, or local model directory")
+    parser.add_argument("--vocal-language", help="Override detected lyric language, e.g. en or ja")
     parser.add_argument("--format", choices=("heartbeat", *EXPERIMENTAL_FORMATS), default="heartbeat",
                         help="Mega Mix+ and PPD exports are EXPERIMENTAL")
     megamix_export_options(parser)
@@ -101,10 +104,16 @@ def generate_one(path: Path, args, title: str) -> Path:
         raise ValueError("--pv-id and --game-dir apply only to Mega Mix+")
     if args.note_source == "vocals" and args.separation == "hpss":
         raise ValueError("--note-source vocals requires Demucs separation")
+    if args.note_source != "vocals" and (args.lyrics or args.vocal_model or args.vocal_language):
+        raise ValueError("--lyrics, --vocal-model and --vocal-language require --note-source vocals")
     weights = {
         knob: getattr(args, knob) for knob in KNOBS if getattr(args, knob) is not None
     }
-    analysis = analyze(path, bpm=args.bpm, offset_ms=args.offset, separation=args.separation)
+    analysis = analyze(
+        path, bpm=args.bpm, offset_ms=args.offset, separation=args.separation,
+        vocals=args.note_source == "vocals", lyrics=args.lyrics,
+        vocal_model=args.vocal_model, vocal_language=args.vocal_language,
+    )
     slug = re.sub(r"[^\w-]+", "-", title, flags=re.UNICODE).strip("-_")[:48] or "song"
     folder = args.out / f"{slug}-{analysis.audio_hash[:8]}"
     if folder.exists() and (not args.force or not (folder / "quality.json").is_file()):

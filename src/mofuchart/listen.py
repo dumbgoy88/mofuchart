@@ -1,6 +1,7 @@
 """Render charts as text grids next to the audio evidence, as a listening proxy."""
 
 from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from math import log2
 
 from .analysis.models import Analysis
@@ -28,6 +29,28 @@ def label(event: Event) -> str:
     return text
 
 
+def lyric_view(events: list[Event], analysis: Analysis) -> list[str]:
+    if analysis.syllables is None:
+        return []
+    noted = {event.syllable_index: event for event in events if event.syllable_index is not None}
+    lines = [f"Syllables · {analysis.vocal_timing} · {analysis.vocal_language or 'language unavailable'}",
+             "Each syllable shows time, confidence, and assigned note (· = omitted).", ""]
+    by_word = defaultdict(list)
+    for i, part in enumerate(analysis.syllables):
+        event = noted.get(i)
+        note = f"{label(event)} {event.time - round(part.time * 1000):+d}ms" if event else "·"
+        by_word[part.word].append(f"{part.text or '♪'}@{part.time:.3f}/{part.confidence:.2f} {note}")
+    words = defaultdict(list)
+    for i, word in enumerate(analysis.vocal_words):
+        parts = "; ".join(by_word[i]) or "no clear nucleus"
+        words[word.line].append(f"{word.text} [{parts}]")
+    for line in words.values():
+        lines.append("  ".join(line))
+    if by_word[None]:
+        lines.extend(by_word[None])
+    return [*lines, ""]
+
+
 def listen_grid(events: list[Event], analysis: Analysis, bars: range | None = None) -> str:
     """One block per bar: a 16th-slot chart lane, vocal activity, raw vocal and drum
     attacks, then one line per note with position, motivating stem and pitch.
@@ -38,11 +61,12 @@ def listen_grid(events: list[Event], analysis: Analysis, bars: range | None = No
     downbeats = list(analysis.timing.downbeats)
     beats = analysis.timing.beats
     meter = analysis.timing.meter
-    vocal_onsets = sorted(t for t, _ in analysis.stem_onsets.get("vocals", ()))
+    vocal_onsets = sorted(t for t, _ in (analysis.vocal_stem_onsets if analysis.syllables is not None
+                                        else analysis.stem_onsets.get("vocals", ())))
     drum_onsets = sorted(t for t, _ in analysis.stem_onsets.get("drums", ()))
     starts = [s.start for s in analysis.sections]
     times = [e.time / 1000 for e in events]
-    lines = []
+    lines = lyric_view(events, analysis)
     bars = bars or range(1, len(downbeats))
     for number in bars:
         if not 1 <= number < len(downbeats):

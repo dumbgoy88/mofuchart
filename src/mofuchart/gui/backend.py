@@ -64,6 +64,9 @@ class Options:
     offset_ms: float | None = None
     format: str = "heartbeat"
     note_source: str = "auto"
+    lyrics: str = ""
+    vocal_model: str = ""
+    vocal_language: str = ""
 
 
 def overrides(style: str, weights: dict[str, float]) -> dict[str, float]:
@@ -176,7 +179,10 @@ def generate(path: Path, output: Path, options: Options, progress, check, peaks=
     require_local_output(output)
     progress(0, "Analyzing audio and tempo…", "thinking")
     check()
-    analysis = analyze(path, bpm=options.bpm, offset_ms=options.offset_ms, separation="auto")
+    analysis = analyze(
+        path, bpm=options.bpm, offset_ms=options.offset_ms, separation="auto",
+        **vocal_analysis_options(options.note_source, asdict(options)),
+    )
     check()
     if peaks is None:
         peaks = waveform(path)
@@ -424,6 +430,17 @@ def apply_candidate(folder: Path, style: str):
     replace_files(folder, contents)
 
 
+def vocal_analysis_options(note_source: str, options: dict) -> dict:
+    if note_source != "vocals":
+        return {}
+    return {
+        "vocals": True,
+        "lyrics": Path(options["lyrics"]).expanduser() if options.get("lyrics") else None,
+        "vocal_model": options.get("vocal_model") or None,
+        "vocal_language": options.get("vocal_language") or None,
+    }
+
+
 def section_events(document: Export, name: str, source: Path, style: str, seed: int, weights, progress, check):
     """Regenerate a whole chart from the original audio, ready to splice one section."""
     report = document.report
@@ -435,7 +452,9 @@ def section_events(document: Export, name: str, source: Path, style: str, seed: 
     progress(0, "Reading the original analysis…", "thinking")
     separation = "demucs" if str(report.get("separation", "")).startswith("Demucs") else "hpss"
     bpm, offset = options.get("bpm"), options.get("offset_ms")
-    analysis = analyze(source, bpm=bpm, offset_ms=offset, separation=separation)
+    note_source = report.get("note_source", options.get("note_source", "auto"))
+    vocal_options = vocal_analysis_options(note_source, options)
+    analysis = analyze(source, bpm=bpm, offset_ms=offset, separation=separation, **vocal_options)
     check()
     if separation == "demucs" and not analysis.separation.startswith("Demucs"):
         raise ValueError("This export was charted from Demucs stems. Install the demucs extra to regenerate it.")
@@ -454,11 +473,11 @@ def section_events(document: Export, name: str, source: Path, style: str, seed: 
     if not same_grid(analysis) and len(segments) == 1:
         analysis = analyze(
             source, bpm=segments[0]["bpm"], offset_ms=segments[0]["start"] * 1000, separation=separation,
+            **vocal_options,
         )
     if not same_grid(analysis):
         raise ValueError("The tempo grid differs from this export. Generate the song again instead.")
     progress(40, f"Recharting {name.title()}…", "working")
-    note_source = report.get("note_source", options.get("note_source", "auto"))
     events = generate_chart(analysis, name, replace(PROFILES[style], **weights, note_source=note_source), seed)
     check()
     return events

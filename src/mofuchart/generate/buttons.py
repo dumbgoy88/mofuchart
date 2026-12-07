@@ -57,6 +57,9 @@ def stem_attacks(analysis: Analysis) -> dict[str, list[float]]:
 def sustain_duration(event, analysis, attacks=None, *, use_vocal_stem=False):
     """Milliseconds the note's pitch holds steady with no new attack of its stem."""
     start = event.time / 1000
+    if event.syllable_index is not None:
+        part = analysis.syllables[event.syllable_index]
+        return max(0., 1000 * (part.time + part.sustain - start)) if part.sustain else 0.
     vocal_stem = use_vocal_stem and event.source in VOCAL_SOURCES
     pitch = analysis.pitch[analysis.frame(start + .11)] if vocal_stem else analysis.melody_at(start + .11)
     if not pitch:
