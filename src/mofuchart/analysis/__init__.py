@@ -20,7 +20,7 @@ from .structure import section_structure
 from .timing import estimate_timing, override_timing
 from .vocals import vocal_stem_features
 
-VERSION = "v9"
+VERSION = "v10"
 
 
 def cache_directory() -> Path:
@@ -28,10 +28,11 @@ def cache_directory() -> Path:
 
 
 def cache_entries() -> list[Path]:
-    return sorted(cache_directory().glob("v*-*.json"))
+    return sorted(path for pattern in ("v*-*.json", "v*-voice-*.npy")
+                  for path in cache_directory().glob(pattern))
 
 
-def extract(path: Path, digest: str, backend: str) -> Analysis:
+def extract(path: Path, digest: str, backend: str, *, receive_voice=None) -> Analysis:
     samples = decode(path)
     duration = len(samples) / SAMPLE_RATE
     spectrum = librosa.stft(samples, n_fft=1024, hop_length=HOP)
@@ -49,6 +50,8 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
     )
     onsets, stem_onsets = mix_onsets, {}
     if stems:
+        if receive_voice is not None:
+            receive_voice(waveforms["vocals"])
         onsets, _, _, _, stem_onsets = onset_evidence(
             spectrum, abs(harmonic), abs(percussive), samples, stems
         )
@@ -90,9 +93,35 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
     )
 
 
+def read_json(cache: Path):
+    try:
+        return json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_cache(cache: Path, write) -> None:
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            write(stream)
+            stream.close()
+            temp.replace(cache)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def write_json(cache: Path, data) -> None:
+    write_cache(cache, lambda stream: stream.write(
+        json.dumps(data, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    ))
+
+
 def analyze(
     path: Path, *, bpm: float | None = None, offset_ms: float | None = None, cached: bool = True,
-    separation: str = "hpss",
+    separation: str = "hpss", vocals: bool = False, lyrics: Path | None = None,
+    vocal_model: str | None = None, vocal_language: str | None = None,
 ) -> Analysis:
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -103,21 +132,44 @@ def analyze(
         backend = "hpss"
     cache = cache_directory() / f"{VERSION}-{backend}-{digest}.json"
     analysis = None
-    if cached and cache.is_file():
+    if cached and (data := read_json(cache)) is not None:
         try:
-            analysis = Analysis.from_dict(json.loads(cache.read_text()))
+            analysis = Analysis.from_dict(data)
         except (KeyError, TypeError, ValueError):
             pass
-    if analysis is None:
-        analysis = extract(path, digest, backend)
+    voice_cache = cache_directory() / f"{VERSION}-voice-{digest}.npy"
+    voice = None
+
+    def receive_voice(samples):
+        nonlocal voice
+        voice = samples
         if cached:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache.parent, delete=False) as stream:
-                path_temp = Path(stream.name)
+            write_cache(voice_cache, lambda stream: np.save(stream, samples, allow_pickle=False))
+
+    if vocals and backend != "demucs":
+        raise ValueError("Vocal note sourcing requires Demucs stems. Install the demucs extra.")
+    lyric_text = lyrics.read_text(encoding="utf-8-sig") if lyrics is not None else ""
+    if vocals and lyrics is not None and not lyric_text.strip():
+        raise ValueError("The lyrics file is empty.")
+    if analysis is None:
+        options = {"receive_voice": receive_voice} if backend == "demucs" and (cached or vocals) else {}
+        analysis = extract(path, digest, backend, **options)
+        if cached and (backend != "demucs" or voice is not None):
+            write_json(cache, asdict(analysis))
+    if vocals:
+        from .transcript import add_syllables
+
+        def get_voice():
+            if voice is not None:
+                return voice
+            if cached:
                 try:
-                    json.dump(asdict(analysis), stream, allow_nan=False, separators=(",", ":"))
-                    stream.close()
-                    path_temp.replace(cache)
-                finally:
-                    path_temp.unlink(missing_ok=True)
+                    return np.load(voice_cache, allow_pickle=False)
+                except (OSError, ValueError):
+                    pass
+            samples = separate(path, round(analysis.duration * SAMPLE_RATE))["vocals"]
+            receive_voice(samples)
+            return samples
+
+        analysis = add_syllables(analysis, get_voice, cached, lyric_text, vocal_model, vocal_language)
     return override_timing(analysis, bpm, offset_ms)

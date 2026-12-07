@@ -58,5 +58,8 @@ def for_note_source(analysis: Analysis, note_source: str) -> Analysis:
         raise ValueError("Vocal note sourcing requires Demucs stems. Use --separation demucs with the demucs extra.")
     return replace(
         analysis, vocal_activity=analysis.vocal_stem_activity,
-        stem_onsets={**analysis.stem_onsets, "vocals": analysis.vocal_stem_onsets},
+        stem_onsets={**analysis.stem_onsets, "vocals": (
+            analysis.vocal_stem_onsets if analysis.syllables is None
+            else [[part.time, part.confidence] for part in analysis.syllables]
+        )},
     )
