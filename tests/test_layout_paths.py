@@ -101,7 +101,7 @@ def test_evaluator_flags_crowding_reversals_and_phrase_face_changes():
     assert good["officialness"] > bad["officialness"] + 10
 
 
-def test_hard_follows_the_voice_not_every_drum_hit():
+def test_all_tiers_follow_the_voice_through_drum_fills():
     import sys
     from pathlib import Path
 
@@ -120,11 +120,14 @@ def test_hard_follows_the_voice_not_every_drum_hit():
     analysis.stem_onsets["drums"] = [[t, .95] for t in drums]
     analysis.onsets.extend(Onset(t, .95, 0., .9, .2, .2) for t in drums if t not in voice)
     analysis.onsets.sort(key=lambda on: on.time)
-    charts = generate_charts(analysis, ["hard"], PROFILES["percussion-focus"], 0)
+    from mofuchart.difficulty import DIFFICULTIES
+
+    charts = generate_charts(analysis, list(DIFFICULTIES), PROFILES["percussion-focus"], 0)
     hard = charts["hard"]
     assert all(e.subdivision in (0, .5) for e in hard)  # No sixteenths on Hard.
-    metrics = onset_metrics(hard, analysis)
-    assert metrics["sung_instrument_share"] <= .25
-    assert metrics["drum_capture"] < .5
+    for chart in charts.values():
+        metrics = onset_metrics(chart, analysis)
+        assert metrics["sung_instrument_share"] <= .25
+        assert metrics["drum_capture"] < .5
     sung = sum(any(abs(e.time / 1000 - t) < .05 for e in hard) for t in voice)
     assert sung >= .7 * len(voice)

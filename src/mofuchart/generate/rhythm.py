@@ -82,28 +82,31 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
         return []
     ternary_beats = beat_grids(analysis, beats)
     evidence = np.zeros((len(grid), 6))
-    errors = np.full(len(grid), np.inf)
+    errors = np.full_like(evidence, np.inf)
 
     def register(time, strengths):
         i = np.searchsorted(grid, time)
         for slot in range(max(0, i - 4), min(len(grid), i + 4)):
             error = abs(grid[slot] - time)
-            if error > .066:
+            # Leave half a millisecond for the editor's timestamp rounding.
+            if error > .0495:
                 continue
             # The same attack can propose more than one metrical interpretation.
             # Prefer the closest one and reduce the chance of charting two echoes.
             weight = np.exp(-.5 * (error / .032) ** 2)
             np.maximum(evidence[slot], weight * np.asarray(strengths), out=evidence[slot])
-            errors[slot] = min(errors[slot], error)
+            errors[slot] = np.minimum(errors[slot], np.where(strengths > 0, error, np.inf))
 
     separated = bool(analysis.stem_onsets)
     for onset in analysis.onsets:
         confidence = onset.confidence
-        register(onset.time, (confidence, onset.vocal * (.34 if separated else .76),
-                              onset.percussion * .73, onset.melody * .64, onset.bass * .65, 0))
+        strengths = (0., 0., 0., 0.) if separated else (
+            onset.vocal * .76, onset.percussion * .73, onset.melody * .64, onset.bass * .65,
+        )
+        register(onset.time, np.array((confidence, *strengths, 0.)))
     for column, stem in enumerate(("vocals", "drums", "other", "bass"), 1):
         for time, strength in analysis.stem_onsets.get(stem, ()):
-            weights = [0.] * 6
+            weights = np.zeros(6)
             weights[column] = strength
             register(time, weights)
     # Voiced note changes sometimes have no transient at all (legato singing).
@@ -111,19 +114,19 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
     stride = max(1, round(.023 / analysis.feature_step))
     for frame in range(0, len(analysis.intensity), stride):
         time = frame * analysis.feature_step
-        pitch = analysis.melody_at(time)
+        pitch = analysis.pitch[frame] if analysis.is_vocal(time) else None
         if pitch and previous_pitch:
             change = 12 * log2(pitch / previous_pitch)
             if abs(change) >= 1.15 and (last_step is None or time - last_step >= .092):
-                if analysis.melody_at(time + .043) and not analysis.is_silent(time):
-                    register(time - .012, (0, 0, 0, 0, 0, min(1, abs(change) / 3)))
+                if analysis.is_vocal(time + .043) and not analysis.is_silent(time):
+                    register(time - .012, np.array((0, 0, 0, 0, 0, min(1, abs(change) / 3))))
                     last_step = time
         previous_pitch = pitch
 
     bars = analysis.timing.downbeats
     starts = [s.start for s in analysis.sections]
     result = []
-    for slot in np.flatnonzero(np.isfinite(errors)):
+    for slot in np.flatnonzero(np.isfinite(errors).any(axis=1)):
         time = float(grid[slot])
         if not .04 <= time < analysis.duration - .035 or analysis.is_silent(time):
             continue
@@ -138,29 +141,39 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
         section = analysis.sections[section_index]
         section_bar = max(0, bar - max(0, bisect_right(bars, section.start + .003) - 1))
         period = float(beats[i + 1] - beats[i])
-        phase = round((time - bar_start) / period * 12)
+        bar_beat = np.searchsorted(beats, bar_start - .003)
+        if bar_start < beats[0] - .003:
+            bar_beat = round((bar_start - beats[0]) / (beats[1] - beats[0]))
+        phase = round((i - bar_beat + beat_part) * 12)
         mix, voice, drums, melody, bass, pitch_attack = map(float, evidence[slot])
         voicing = analysis.is_vocal(time + .045)
+        if not voicing:
+            pitch_attack = 0.
         vocal = voice * (1. if voicing else .27)
-        melody *= .56 if voicing else 1.
         percussion = .72 * drums + .28 * bass
         activity = analysis.intensity[analysis.frame(time + .045)]
         phrase_start = voicing and not analysis.is_vocal(time - .19)
-        pitch_weight = .27 if voicing else .16
+        drum_stem = "drums" if .72 * drums >= .28 * bass else "bass"
         contributions = {
             "mix": .29 * mix, "vocals": .75 * profile.vocal_emphasis * vocal,
-            "other": .49 * profile.instrumental_emphasis * melody,
-            "drums" if drums >= bass else "bass": .50 * profile.percussion * percussion,
-            "pitch": pitch_weight * pitch_attack,
+            "other": .49 * profile.instrumental_emphasis * melody * (.72 if voicing else 1.),
+            drum_stem: .50 * profile.percussion * percussion * (.55 if voicing and separated else 1.),
+            "pitch": .34 * pitch_attack,
         }
+        if not any(contributions.values()):
+            continue
         score = sum(contributions.values()) + .10 * activity
         score += .09 * phrase_start + .055 * (phase == 0) + rng.uniform(0., .024)
-        score -= .10 * min(1., errors[slot] / .05)
+        source = source_of(contributions, voicing)
+        source_column = ("mix", "vocals", "drums", "other", "bass", "pitch").index(source)
+        error = float(errors[slot, source_column])
+        score -= .10 * min(1., error / .05)
         event = Event(round(time * 1000), beat_part, bar_start, (section.cluster, section_bar), phase,
-                      section_index, max(mix, vocal, percussion, melody), float(errors[slot]), vocal,
+                      section_index, max(mix, vocal, percussion, melody), error, vocal,
                       beat=i + beat_part, period=1000 * period, pitch=analysis.melody_at(time + .064),
                       pitch_change=pitch_attack, accent=percussion, gesture_start=phrase_start,
-                      source=source_of(contributions, voicing), ternary=bool(ternary_beats[i]))
+                      source=source, ternary=bool(ternary_beats[i]), melodic_attack=melody,
+                      pitch_error=float(errors[slot, 5]) if pitch_attack else None)
         result.append((event, score))
     # A phase heard in multiple audio occurrences becomes a more useful anchor.
     recurrence = Counter((e.motif, e.phase) for e, s in result if s >= .47)
@@ -169,7 +182,7 @@ def candidates(analysis: Analysis, profile: Profile, rng: Random) -> list[tuple[
 
 # Per tier: bonus for a vocal-led slot, penalty for an instrumental slot
 # while the voice sings, penalty for any slot in a vocal gap.
-VOCAL_LEAD = ((.34, .42, .10), (.34, .42, .10), (.32, .38, .10), (.18, .18, .04), (.14, .14, .03))
+VOCAL_LEAD = ((.37, .46, .10), (.37, .46, .10), (.35, .44, .10), (.32, .42, .04), (.30, .40, .03))
 SIXTEENTH_CAP = (0., 0., 0., .09, .085)
 # Relative density of instrumental stretches (no voice) by tier.
 GAP_DENSITY = (.65, .65, .70, .80, .85)
@@ -194,11 +207,14 @@ def select_rhythm(analysis: Analysis, difficulty: Difficulty, profile: Profile, 
     allowed = [(e, s) for e, s in pool if e.subdivision in difficulty.subdivisions
                and (triplets or e.subdivision not in (1/3, 2/3))
                and (rank != 0 or e.subdivision == 0 or (analysis.stem_onsets and e.vocal > .50))]
-    if rank <= 2 and analysis.stem_onsets.get("vocals"):
-        # While the voice sings, an off-beat slot needs the voice itself.
-        # Drum and synth transients between syllables are not charted.
-        allowed = [(e, s) for e, s in allowed if not (
-            e.subdivision and analysis.is_vocal(e.time / 1000 + .045) and e.vocal < .3 and e.pitch_change < .35)]
+    if analysis.stem_onsets.get("vocals"):
+        # Keep syllables and countermelodies in sung phrases. Percussion
+        # alone can mark a strong downbeat or fill a gap in the singing.
+        percussion_only = {e.time for e, _ in allowed if analysis.is_vocal(e.time / 1000 + .045)
+                           and max(e.vocal, e.pitch_change) < .12
+                           and e.melodic_attack < (.32 if rank <= 2 else .24)}
+        allowed = [(e, s - .44 if e.time in percussion_only else s) for e, s in allowed
+                   if e.time not in percussion_only or (e.phase == 0 and e.accent >= .65)]
     if not allowed:
         return []
     events, base_scores = zip(*allowed, strict=True)

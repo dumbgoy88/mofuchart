@@ -171,3 +171,13 @@ def test_alignment_metrics_and_listen_grid():
     assert grid.startswith("bar   5") and "chart" in grid and "v-att" in grid
     evaluation = evaluate_chart(chart, analysis.duration, "hard", analysis.sections)
     assert evaluation["measurements"]["section_repeat_phrases"] >= 1
+
+
+def test_mix_energy_does_not_claim_a_distant_vocal_attack():
+    analysis = synthetic(4., [.56], [Section(0., 4., "verse", 0, .5)])
+    analysis.onsets.append(Onset(.5, .9, 1., .3, .2, 0.))
+    pool = candidates(analysis, PROFILES["vocal-focus"], Random(0))
+    event = next(e for e, _ in pool if e.time == 500)
+    assert event.source == "mix"
+    assert event.vocal == 0.
+    assert onset_metrics([event], analysis)["ghost_fraction"] == 0.

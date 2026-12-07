@@ -30,3 +30,5 @@ class Event:
     # mix or pitch (a voiced note change without a transient).
     source: str = "mix"
     ternary: bool = False
+    melodic_attack: float = 0.
+    pitch_error: float | None = None  # seconds, for a measured legato attack

@@ -66,13 +66,12 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
         name: round(sum(close_to(attacks, t) for t in chart) / len(chart), 4)
         for name, attacks in {"mix": mix, **stems}.items()
     } if chart else {}
-    # A pitch-step note is motivated by a voiced note change. It counts as
-    # supported when the vocal or mix stem also has an attack there.
+    # A measured legato pitch step can support a note even without a transient.
     reference = {"mix": mix, "pitch": sorted(set(mix).union(stems.get("vocals", [])))}
     errors, by_source = [], {}
     for e, t in zip(events, chart):
         attacks = stems.get(e.source) or reference.get(e.source) or mix
-        error = nearest_error(attacks, t)
+        error = e.pitch_error if e.source == "pitch" and e.pitch_error is not None else nearest_error(attacks, t)
         errors.append(error)
         by_source.setdefault(e.source, []).append(error)
     errors = np.asarray(errors)
@@ -301,9 +300,10 @@ def word_pattern(buttons):
 def repeated_sections(events, sections):
     """Compare each later occurrence of a section cluster with its first occurrence.
 
-    Notes are keyed by their offset from the section start in twelfths of the
-    local beat. A later phrase (split at ~1 beat rests) is matched when at
-    least four of its notes have the same offsets in the first occurrence.
+    Notes are keyed by their offset from the section start in twelfths of a
+    beat, using cumulative beats through any tempo changes. A later phrase
+    is matched when at least three notes share offsets in a single earlier
+    phrase. One or two targets do not define a formation.
     Shape reuse allows translation, scaling, rotation and reflection.
     "Related" buttons keep the same pattern of repeats and changes (for
     example ○○×× and △△□□) and "exact" buttons are identical.
@@ -314,26 +314,29 @@ def repeated_sections(events, sections):
         in_section = [e for e in events if section.start <= e.time / 1000 < section.end]
         if not in_section:
             continue
-        period = in_section[0].period
-        phases = {round((e.time - 1000 * section.start) / period * 12): e for e in in_section}
-        before = first.setdefault(section.cluster, phases)
+        origin = in_section[0].beat - (in_section[0].time - 1000 * section.start) / in_section[0].period
+        phases = {round((e.beat - origin) * 12): e for e in in_section}
+        phrase_ids = {}
+        phrase_id = 0
+        for i, (phase, event) in enumerate(phases.items()):
+            if i and event.beat - in_section[i - 1].beat >= .96:
+                phrase_id += 1
+            phrase_ids[phase] = phrase_id
+        before, before_ids = first.setdefault(section.cluster, (phases, phrase_ids))
         if before is phases:
             continue
         keys = sorted(before.keys() & phases.keys())
         horizon = min(max(before), max(phases))
         compared = {k for k in phases if k <= horizon} | {k for k in before if k <= horizon}
         matched = shapes = exact = related = 0
-        ordered = sorted(phases.items())
-        start = 0
-        for i in range(1, len(ordered) + 1):
-            if i < len(ordered) and (ordered[i][1].beat - ordered[i - 1][1].beat) < .96:
+        matched_groups = {}
+        for key in keys:
+            matched_groups.setdefault((phrase_ids[key], before_ids[key]), []).append(key)
+        for matched_keys in matched_groups.values():
+            if len(matched_keys) < 3 or any(not phases[k].positions or not before[k].positions for k in matched_keys):
                 continue
-            phrase = [(k, e) for k, e in ordered[start:i] if k in before]
-            start = i
-            if len(phrase) < 4 or any(len(e.positions) == 0 for _, e in phrase):
-                continue
-            old = [before[k] for k, _ in phrase]
-            new = [e for _, e in phrase]
+            old = [before[k] for k in matched_keys]
+            new = [phases[k] for k in matched_keys]
             matched += 1
             shapes += matching_shape(old, new)
             exact += all(a.buttons == b.buttons for a, b in zip(old, new))
@@ -462,7 +465,8 @@ def evaluate_chart(events: list[Event], duration: float, name: str, sections=(),
         measure("monotonic_phrases", field["monotonic_phrases"] if field["long_phrases"] else None,
                 official["monotonic"], .12, weight=.8)
         measure("phrase_face_changes", field["phrase_face_change_within"], official["face_within"], .10, weight=1.)
-        measure("straight_turns", field["straight_turns"], official["straight"], .10, weight=.6)
+        measure("straight_turns", field["straight_turns"] if field["within_phrase_turns"] else None,
+                official["straight"], .10, weight=.6)
         measured["playfield"] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in field.items()}
     checks = playability(events, rank, motion)
     repeats_by_section = repeated_sections(events, sections)

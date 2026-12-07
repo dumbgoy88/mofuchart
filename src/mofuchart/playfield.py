@@ -256,6 +256,7 @@ def layout_metrics(onsets: list[Onset]) -> dict:
         "grid16": float(np.mean(np.all(np.round(points) % 16 == 0, axis=1))),
         "grid48": float(np.mean(np.all(np.round(points) % 48 == 0, axis=1))),
         "straight_turns": sum(t < 5 for t in short) / max(1, len(short)),
+        "within_phrase_turns": len(short),
         "reversals": sum(t > 135 for t in short) / max(1, len(short)),
         "monotonic_phrases": sum(monotonic(centers[g]) for g in long_groups) / max(1, len(long_groups)),
         "long_phrases": len(long_groups),

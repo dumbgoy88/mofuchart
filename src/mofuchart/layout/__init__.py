@@ -23,10 +23,12 @@ from random import Random
 import numpy as np
 
 from mofuchart.generate.models import Event
-from mofuchart.priors import HEATMAP
+from mofuchart.generate.rhythm import gesture_key
+from mofuchart.priors import HEATMAP, PRIORS
 
 MIN_X, MAX_X = 96, 1824
 MIN_Y, MAX_Y = 144, 912
+TARGET_X, TARGET_Y = (192, 1728), (160, 896)
 # Official p10 margins (288 / 216 px). Targets beyond them are uncommon.
 SOFT_X, SOFT_Y = (288, 1632), (216, 864)
 MIN_SEPARATION = 42
@@ -177,13 +179,13 @@ def chord_partner(points, rank, heading):
         side = np.where(x < 960, 1, -1)
         px = np.where(np.abs(mirror - x) >= 400, mirror, x + side * 480)
         return np.stack([px, y], axis=-1)
-    # Compact stack beside the path, perpendicular to the heading.
+    # Compact stack beside the path. Axis-aligned pairs keep their full
+    # separation even at the ends of a diagonal or vertical phrase.
     hx, hy = heading[..., 0], heading[..., 1]
-    norm = np.maximum(1., np.hypot(hx, hy))
-    nx, ny = -hy / norm, hx / norm
-    # Point the partner toward the screen center so it stays inside.
-    flip = np.where((960 - x) * nx + (540 - y) * ny >= 0, 1., -1.)
-    return np.stack([x + flip * nx * 192, y + flip * ny * 192], axis=-1)
+    vertical = abs(hx) >= abs(hy)
+    px = np.where(vertical, x, x + np.where(x < 960, 192, -192))
+    py = np.where(vertical, y + np.where(y < 540, 192, -192), y)
+    return np.stack([px, py], axis=-1)
 
 
 def clearance(beat_gap):
@@ -201,6 +203,7 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
     previous_point = None
     previous_heading = None
     previous_beat = None
+    motifs = {}
     for _, group in phrases(events):
         beats = [e.beat for e in group]
         times = np.array([e.time for e in group], dtype=float)
@@ -221,7 +224,7 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
             length = step_distance(gap)
             jumps = (HEADINGS[None, :, :] / PX_PER_BEAT * length * JUMP_FACTORS[:, None, None]).reshape(-1, 2)
             starts = previous_point + jumps
-            start_cost = np.repeat(JUMP_COST, len(HEADINGS))
+            start_cost = np.repeat(JUMP_COST * (1.5 if len(group) == 1 else 1.), len(HEADINGS))
             start_turn = previous_heading
         starts = np.round(starts / 48) * 48
         # Candidates: starts × shapes.
@@ -237,11 +240,9 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
             cost += -np.log(prior[classes] / CLASS_SIZE[start_turn][classes])
         # Rim bounces keep the path inside the playfield. They are allowed
         # (official charts bounce long diagonals) but cost something.
-        fx, bx = fold(points[..., 0], MIN_X, MAX_X)
-        fy, by = fold(points[..., 1], MIN_Y, MAX_Y)
-        points = snap(np.stack([np.clip(fx, MIN_X, MAX_X), np.clip(fy, MIN_Y, MAX_Y)], axis=-1))
-        points[..., 0] = np.clip(points[..., 0], MIN_X, MAX_X)
-        points[..., 1] = np.clip(points[..., 1], MIN_Y, MAX_Y)
+        fx, bx = fold(points[..., 0], *TARGET_X)
+        fy, by = fold(points[..., 1], *TARGET_Y)
+        points = snap(np.stack([fx, fy], axis=-1))
         bounces = (bx | by).any(axis=1)
         cost += np.where(bounces, (4., 4., 3., 1.6, 1.4)[rank], 0.)
         # Chord partners join the candidate's targets for every check.
@@ -251,8 +252,6 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
         all_times, all_beats = [times], [np.asarray(beats)]
         for i in chord:
             partner = snap(chord_partner(points[:, i, :], rank, heading_vec))
-            partner[..., 0] = np.clip(partner[..., 0], MIN_X, MAX_X)
-            partner[..., 1] = np.clip(partner[..., 1], MIN_Y, MAX_Y)
             all_points.append(partner[:, None, :])
             all_times.append(times[i:i + 1])
             all_beats.append(np.asarray(beats[i:i + 1]))
@@ -269,7 +268,7 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
             v = np.array(visible)
             # Target pairs visible together: the earlier one is still unhit
             # when the later one spawns.
-            together = v[None, :, 0] > (ptimes - pflight)[:, None]
+            together = v[None, :, 0] >= (ptimes - pflight)[:, None]
             if together.any():
                 d = np.linalg.norm(stacked[:, :, None, :] - v[None, None, :, 1:3], axis=-1)
                 crowd += np.sum((d < clearance(pbeats[:, None] - v[None, :, 3])) & together[None], axis=(1, 2))
@@ -284,14 +283,24 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
             spread = np.abs(pbeats[None, :] - pbeats[:, None])
             pairs = np.triu(np.ones_like(spread, dtype=bool), 1)
             crowd += np.sum((d < clearance(spread)) & pairs[None], axis=(1, 2))
-        cost += 60. * crowd + 2. * near
+        cost += 60. * crowd + 2.8 * near
         # Official targets favor the upper and lower bands and avoid the rim.
         rows = np.clip((stacked[..., 1] // 180).astype(int), 0, 5)
         cols = np.clip((stacked[..., 0] // 192).astype(int), 0, 9)
         cost += .55 * HEAT_COST[rows, cols].mean(axis=1)
         outside = ((stacked[..., 0] < SOFT_X[0]) | (stacked[..., 0] > SOFT_X[1])).sum(axis=1) \
             + ((stacked[..., 1] < SOFT_Y[0]) | (stacked[..., 1] > SOFT_Y[1])).sum(axis=1)
-        cost += 1.6 * outside / stacked.shape[1]
+        cost += 2.6 * outside / stacked.shape[1]
+        # Compare relative distances, invariant to reflection and rotation.
+        # Keep a repeated formation only when a clean placement supports it.
+        key = None
+        if len(group) >= 3 and group[0].section == group[-1].section:
+            key = gesture_key(group)
+            distances = np.linalg.norm(points[:, :, None] - points[:, None, :], axis=-1)
+            reference = motifs.get(key)
+            if reference and reference[0] != group[0].section and rng.random() < PRIORS[rank].reuse:
+                mismatch = np.mean(abs(distances - reference[1]), axis=(1, 2))
+                cost += np.minimum(4., mismatch / 10)
         # Gumbel noise samples candidates in proportion to exp(-cost), so the
         # turn and heading priors come out at their official rates instead of
         # the single most likely choice every time.
@@ -310,6 +319,8 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
                 scores.append(cost[c] + 1.5 * conflicts)
             best = int(shortlist[int(np.argmin(scores))])
         chosen = stacked[best]
+        if key is not None:
+            motifs.setdefault(key, (group[0].section, distances[best]))
         heading = HEADINGS[first[shape_index[best]]]
         end_heading = HEADINGS[last[shape_index[best]]]
         apply(group, chosen, chord, heading, end_heading)
@@ -319,12 +330,15 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
         # Keep only targets that could still share the screen.
         horizon = group[-1].time - 6 * group[-1].period
         visible = [v for v in visible if v[0] >= horizon]
-        previous_point = np.array(group[-1].positions[0], dtype=float)
+        endpoint = np.array(group[-1].positions[0], dtype=float)
         if len(group) > 1:
             delta = np.array(group[-1].positions[0], dtype=float) - np.array(group[-2].positions[0], dtype=float)
             previous_heading = nearest_heading(delta) if np.hypot(*delta) > 1 else int(last[shape_index[best]])
+        elif previous_point is not None and np.hypot(*(endpoint - previous_point)) > 1:
+            previous_heading = nearest_heading(endpoint - previous_point)
         else:
             previous_heading = int(last[shape_index[best]])
+        previous_point = endpoint
         previous_beat = group[-1].beat
     place_chains(events)
 
