@@ -16,7 +16,7 @@ from .export.ph_reader import require_local_output
 from .evaluate import evaluate_folder
 from .generate.selection import select_arrangement
 from .install import install, uninstall
-from .profiles import KNOBS, PROFILES
+from .profiles import KNOBS, NOTE_SOURCES, PROFILES
 from .report import write_report
 from .steam import detect_installs
 from .validate import validate
@@ -57,6 +57,8 @@ def generate_options(parser):
     parser.add_argument("--difficulty", type=difficulty_names, default=list(DIFFICULTIES))
     parser.add_argument("--style", choices=("auto", *PROFILES), default="auto",
                         help="Auto compares arcade-style profiles when generating a full-length Extreme chart")
+    parser.add_argument("--note-source", choices=NOTE_SOURCES, default="auto",
+                        help="Vocals follows the Demucs vocal stem with sparse fills in instrumental gaps")
     parser.add_argument("--format", choices=("heartbeat", *EXPERIMENTAL_FORMATS), default="heartbeat",
                         help="Mega Mix+ and PPD exports are EXPERIMENTAL")
     megamix_export_options(parser)
@@ -97,6 +99,8 @@ def generate_one(path: Path, args, title: str) -> Path:
     require_local_output(args.out, args.game_dir)
     if args.format != "megamix" and (args.pv_id is not None or args.game_dir is not None):
         raise ValueError("--pv-id and --game-dir apply only to Mega Mix+")
+    if args.note_source == "vocals" and args.separation == "hpss":
+        raise ValueError("--note-source vocals requires Demucs separation")
     weights = {
         knob: getattr(args, knob) for knob in KNOBS if getattr(args, knob) is not None
     }
@@ -108,7 +112,7 @@ def generate_one(path: Path, args, title: str) -> Path:
     if folder.is_symlink():
         raise ValueError(f"Output folder {folder} is a symbolic link")
     charts, style, comparison, alternatives = select_arrangement(
-        analysis, args.difficulty, args.seed, weights, args.style,
+        analysis, args.difficulty, args.seed, weights, args.style, note_source=args.note_source,
     )
     metadata = Metadata(title, args.artist, tuple(args.composer), tuple(args.vocalist),
                         args.preview_image, args.background_image)
@@ -121,7 +125,8 @@ def generate_one(path: Path, args, title: str) -> Path:
             (stage / "candidates").mkdir()
             for name, events in alternatives.items():
                 write_json(stage / comparison[name]["file"], chart_data(events))
-        write_report(stage, analysis, charts, song, validation, style, args.seed, candidates=comparison)
+        write_report(stage, analysis, charts, song, validation, style, args.seed, candidates=comparison,
+                     note_source=args.note_source)
         if not validation.valid:
             raise ValueError("Generated export failed validation: " + "; ".join(validation.errors))
         converted = None

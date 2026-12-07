@@ -252,6 +252,13 @@ class MainWindow(QMainWindow):
         profiles.addWidget(QLabel("Seed"))
         profiles.addWidget(self.seed)
         chart_layout.addLayout(profiles)
+        source_form = QFormLayout()
+        self.note_source = QComboBox()
+        for source in backend.NOTE_SOURCES:
+            self.note_source.addItem("Vocals · requires Demucs" if source == "vocals" else "Auto", source)
+        self.note_source.setAccessibleName("Note source")
+        source_form.addRow("Note source", self.note_source)
+        chart_layout.addLayout(source_form)
         difficulties = QHBoxLayout()
         self.difficulties = {}
         for name in backend.DIFFICULTY_NAMES:
@@ -541,7 +548,7 @@ class MainWindow(QMainWindow):
             split("composers"), self.fields["creator"].text().strip() or "MofuChart", split("vocals"),
             tuple(name for name, check in self.difficulties.items() if check.isChecked()),
             self.profile.currentData(), {key: slider.value() / 100 for key, slider in self.sliders.items()},
-            seed, bpm, offset, self.format.currentData(),
+            seed, bpm, offset, self.format.currentData(), self.note_source.currentData(),
         )
 
     def restore_options(self, options):
@@ -553,6 +560,7 @@ class MainWindow(QMainWindow):
         self.profile.setCurrentIndex(max(0, self.profile.findData(options["style"])))
         self.apply_profile()
         self.format.setCurrentIndex(max(0, self.format.findData(options.get("format", "heartbeat"))))
+        self.note_source.setCurrentIndex(max(0, self.note_source.findData(options.get("note_source", "auto"))))
         for key, value in options["weights"].items():
             if key in self.sliders:
                 self.sliders[key].setValue(round(value * 100))
@@ -759,6 +767,7 @@ class MainWindow(QMainWindow):
                     song.get("creator", "MofuChart"), tuple(song.get("vocals", [])),
                     tuple(document.charts),
                 ))
+                defaults["note_source"] = document.report.get("note_source", "auto")
                 self.restore_options({**defaults, **document.sidecar.get("options", {})})
             self.set_video(video, apply_to_preview=False)
             if media:

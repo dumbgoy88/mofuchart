@@ -4,6 +4,7 @@ from dataclasses import replace
 from random import Random
 
 from mofuchart.analysis.models import Analysis
+from mofuchart.analysis.vocals import for_note_source
 from mofuchart.difficulty import DIFFICULTIES, star_prediction
 from mofuchart.priors import NPS_P90, PRIORS
 from mofuchart.profiles import Profile
@@ -25,6 +26,7 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
 
     if not names:
         return {}
+    analysis = for_note_source(analysis, profile.note_source)
     highest_rank = max(DIFFICULTIES[name].rank for name in names)
     pool = candidates(analysis, profile, Random(f"{seed}:attacks"))
     anchors, result, ladder = [], {}, {}
@@ -74,7 +76,8 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
         _, anchors, events = best
         ladder[difficulty.rank] = anchors
         if name in names:
-            place(events, Random(f"{seed}:{name}:layout"), profile.complexity, difficulty.rank)
+            place(events, Random(f"{seed}:{name}:layout"), profile.complexity, difficulty.rank,
+                  straight=name == "hard" and profile.note_source == "vocals")
             result[name] = events
         if difficulty.rank >= highest_rank:
             break

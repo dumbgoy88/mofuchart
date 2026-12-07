@@ -75,6 +75,12 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
         errors.append(error)
         by_source.setdefault(e.source, []).append(error)
     errors = np.asarray(errors)
+    notes = sum(len(e.buttons) for e in events)
+    vocal_notes = sum(
+        len(e.buttons) for e, t in zip(events, chart)
+        if e.source == "vocals" and close_to(stems.get("vocals", []), t)
+    )
+    fill_notes = sum(len(e.buttons) for e in events if e.instrumental_fill)
     sung_sources = [e for e in events if e.source in ("vocals", "pitch")]
     sections = analysis.sections
     edges = [(s.start, s.end) for s in sections if s.label in ("intro", "outro")]
@@ -82,6 +88,8 @@ def onset_metrics(events: list[Event], analysis: Analysis) -> dict:
         "window_ms": 50,
         "raw_onset_alignment": round(sum(close_to(all_attacks, t) for t in chart) / len(chart), 4) if chart else None,
         "stem_alignment": stem_alignment,
+        "vocal_sourced_share": round(vocal_notes / notes, 4) if notes and "vocals" in stems else None,
+        "instrumental_fill_share": round(fill_notes / notes, 4) if notes else None,
         "source_error_median_ms": round(1000 * float(np.median(errors)), 2) if chart else None,
         "source_error_p90_ms": round(1000 * float(np.percentile(errors, 90)), 2) if chart else None,
         "ghost_fraction": round(float(np.mean(errors > .050)), 4) if chart else None,

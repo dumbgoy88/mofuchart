@@ -198,7 +198,7 @@ def snap(points):
     return np.round(points / GRID) * GRID
 
 
-def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 3) -> None:
+def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 3, *, straight=False) -> None:
     """Assign positions and approach angles along one constant-speed path."""
     visible = []  # time ms, x, y, beat, approach angle, flight ms
     previous_point = None
@@ -209,7 +209,7 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
         beats = [e.beat for e in group]
         times = np.array([e.time for e in group], dtype=float)
         flights = np.array([flight(e) for e in group], dtype=float)
-        long = len(group) >= 4
+        long = len(group) >= 4 and not straight
         offsets, first, last, shape_cost = shape_offsets(beats, rank, long)
         # Entry jumps: from the previous phrase's last target, 192 px per beat
         # of rest, in any vocabulary direction (stretched only if needed).

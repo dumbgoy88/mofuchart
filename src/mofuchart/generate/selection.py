@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from mofuchart.analysis.vocals import for_note_source
 from mofuchart.difficulty import DIFFICULTIES, estimate_stars
 from mofuchart.evaluate import evaluate_chart
 from mofuchart.profiles import PROFILES
@@ -13,7 +14,8 @@ CANDIDATE_STYLES = ("balanced", "classic-diva", "arcade", "vocal-focus", "melody
                     "percussion-focus", "denpa-chaos", "technical")
 
 
-def select_arrangement(analysis, names, seed, weights, style):
+def select_arrangement(analysis, names, seed, weights, style, *, note_source="auto"):
+    weights = {**weights, "note_source": note_source}
     if style != "auto":
         return (
             generate_charts(analysis, names, replace(PROFILES[style], **weights), seed), style, {}, {},
@@ -21,12 +23,13 @@ def select_arrangement(analysis, names, seed, weights, style):
     if "extreme" not in names or analysis.duration < 24:
         return generate_charts(analysis, names, replace(PROFILES["balanced"], **weights), seed), "balanced", {}, {}
     comparison, bundles = {}, {}
+    source_analysis = for_note_source(analysis, note_source)
     for candidate in CANDIDATE_STYLES:
         profile = replace(PROFILES[candidate], **weights)
         charts = generate_charts(analysis, names, profile, seed)
         extreme = charts["extreme"]
         rating = estimate_stars(extreme, analysis.duration, DIFFICULTIES["extreme"])
-        metrics = chart_metrics(extreme, analysis, rating)
+        metrics = chart_metrics(extreme, source_analysis, rating)
         evaluation = evaluate_chart(extreme, analysis.duration, "extreme", analysis.sections)
         # Compare the full ladder, with emphasis on the Extreme candidate.
         # Audio alignment breaks close style matches, informed by the real stems.

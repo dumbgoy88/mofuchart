@@ -56,6 +56,8 @@ class Analysis:
 
     melody_pitch: list[float | None] = field(default_factory=list)
     brightness: list[float] = field(default_factory=list)
+    vocal_stem_activity: list[float] = field(default_factory=list)
+    vocal_stem_onsets: list[list[float]] = field(default_factory=list)
 
     def is_vocal(self, seconds: float) -> bool:
         return self.vocal_activity[self.frame(seconds)] >= .16 and not self.is_silent(seconds)

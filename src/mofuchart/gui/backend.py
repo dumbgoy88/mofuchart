@@ -22,7 +22,7 @@ from ..export.ph_reader import require_local_output
 from ..generate import generate_chart
 from ..generate.selection import select_arrangement
 from ..install import MANIFEST, data_directory, install, uninstall
-from ..profiles import KNOBS, PROFILES
+from ..profiles import KNOBS, NOTE_SOURCES, PROFILES
 from ..report import write_report
 from ..steam import detect_installs
 from ..validate import Validation, inspect_chart, local_file, read_object, validate
@@ -63,6 +63,7 @@ class Options:
     bpm: float | None = None
     offset_ms: float | None = None
     format: str = "heartbeat"
+    note_source: str = "auto"
 
 
 def overrides(style: str, weights: dict[str, float]) -> dict[str, float]:
@@ -185,6 +186,7 @@ def generate(path: Path, output: Path, options: Options, progress, check, peaks=
     progress(15, "Comparing Extreme arrangements across styles…" if comparing else "Charting difficulties…", "working")
     charts, style, comparison, alternatives = select_arrangement(
         analysis, list(options.difficulties), options.seed, overrides(options.style, options.weights), options.style,
+        note_source=options.note_source,
     )
     check()
     stem = re.sub(r"[^\w-]+", "-", options.title, flags=re.UNICODE).strip("-_")[:48] or "song"
@@ -205,7 +207,8 @@ def generate(path: Path, output: Path, options: Options, progress, check, peaks=
             (stage / "candidates").mkdir()
             for name, events in alternatives.items():
                 write_json(stage / comparison[name]["file"], chart_data(events))
-        write_report(stage, analysis, charts, song, validation, style, options.seed, candidates=comparison)
+        write_report(stage, analysis, charts, song, validation, style, options.seed, candidates=comparison,
+                     note_source=options.note_source)
         if not validation.valid:
             raise ValueError("Export validation failed\n" + "\n".join(validation.errors))
         write_json(stage / SIDECAR, {
@@ -455,7 +458,8 @@ def section_events(document: Export, name: str, source: Path, style: str, seed: 
     if not same_grid(analysis):
         raise ValueError("The tempo grid differs from this export. Generate the song again instead.")
     progress(40, f"Recharting {name.title()}…", "working")
-    events = generate_chart(analysis, name, replace(PROFILES[style], **weights), seed)
+    note_source = report.get("note_source", options.get("note_source", "auto"))
+    events = generate_chart(analysis, name, replace(PROFILES[style], **weights, note_source=note_source), seed)
     check()
     return events
 

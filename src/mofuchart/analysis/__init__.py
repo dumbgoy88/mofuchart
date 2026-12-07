@@ -18,8 +18,9 @@ from .models import Analysis
 from .separation import available, separate
 from .structure import section_structure
 from .timing import estimate_timing, override_timing
+from .vocals import vocal_stem_features
 
-VERSION = "v8"
+VERSION = "v9"
 
 
 def cache_directory() -> Path:
@@ -57,8 +58,11 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
         pitch, vocal = [None] * len(rms), np.zeros(len(rms))
     else:
         pitch, vocal = melody_features(stems.get("vocals", harmonic), spectrum, len(rms))
-    melody_pitch, brightness = [], []
+    melody_pitch, brightness, vocal_stem_activity, vocal_stem_onsets = [], [], [], []
     if stems:
+        vocal_stem_activity, vocal_stem_onsets = vocal_stem_features(
+            waveforms["vocals"], stems, pitch, stem_onsets["vocals"],
+        )
         instrumental = stems["other"] + stems["bass"]
         melody_pitch, _ = melody_features(instrumental, spectrum, len(rms))
         power = np.abs(stems["other"])
@@ -82,6 +86,7 @@ def extract(path: Path, digest: str, backend: str) -> Analysis:
         digest, duration, integrated_loudness(path), timing, onsets, sections, silence, STEP,
         np.round(intensity, 4).tolist(), pitch, np.round(vocal, 4).tolist(),
         "Demucs htdemucs (CPU)" if stems else "HPSS", stem_onsets, melody_pitch, brightness,
+        vocal_stem_activity, vocal_stem_onsets,
     )
 
 

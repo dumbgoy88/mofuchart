@@ -12,6 +12,7 @@ class Profile:
     multi_notes: float = 1.0
     complexity: float = 1.0
     arcade_holds: bool = True
+    note_source: str = "auto"
 
 
 PROFILES = {
@@ -26,3 +27,4 @@ PROFILES = {
     "console": Profile(arcade_holds=False, slides=0),
 }
 KNOBS = ("vocal_emphasis", "instrumental_emphasis", "density", "holds", "slides", "multi_notes", "complexity")
+NOTE_SOURCES = ("auto", "vocals")
