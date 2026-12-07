@@ -187,7 +187,7 @@ def matching_shape(a, b):
     p, q = normalize(a), normalize(b)
     # Orthogonal Procrustes includes rotations and reflections.
     u, _, v = np.linalg.svd(p.T @ q)
-    return np.linalg.norm(p @ u @ v - q) / np.sqrt(len(p)) <= .18
+    return bool(np.linalg.norm(p @ u @ v - q) / np.sqrt(len(p)) <= .18)
 
 
 def playability(events, rank, motion=None):

@@ -289,7 +289,7 @@ def layout_metrics(onsets: list[Onset]) -> dict:
         "holds": sum(o.hold for o in onsets) / n,
         "phrase_beats_p50": percentile([beats[g[-1]] - beats[g[0]] for g in groups], 50),
         "phrase_onsets_p50": percentile([len(g) for g in groups], 50),
-        "phrase_start_on_beat": sum(abs(beats[g[0]] - round(beats[g[0]])) < .04 for g in groups) / len(groups),
+        "phrase_start_on_beat": float(np.mean([abs(beats[g[0]] - round(beats[g[0]])) < .04 for g in groups])),
     }
 
 

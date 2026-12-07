@@ -1,6 +1,7 @@
 """Motif memory, per-beat grids and mechanic exclusivity on synthetic analyses."""
 
 from dataclasses import replace
+import json
 from random import Random
 
 import numpy as np
@@ -171,6 +172,7 @@ def test_alignment_metrics_and_listen_grid():
     assert grid.startswith("bar   5") and "chart" in grid and "v-att" in grid
     evaluation = evaluate_chart(chart, analysis.duration, "hard", analysis.sections)
     assert evaluation["measurements"]["section_repeat_phrases"] >= 1
+    json.dumps(evaluation, allow_nan=False)
 
 
 def test_mix_energy_does_not_claim_a_distant_vocal_attack():

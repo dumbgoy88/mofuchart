@@ -17,6 +17,7 @@ Each phrase is placed by scoring every combination of entry jump, heading
 and optional bend against those priors, with crowding as a hard constraint.
 """
 
+from itertools import combinations
 from math import atan2, cos, degrees, hypot, log, pi, sin
 from random import Random
 
@@ -199,7 +200,7 @@ def snap(points):
 
 def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 3) -> None:
     """Assign positions and approach angles along one constant-speed path."""
-    visible: list[tuple[float, float, float, float]] = []  # time ms, x, y, beat
+    visible = []  # time ms, x, y, beat, approach angle, flight ms
     previous_point = None
     previous_heading = None
     previous_beat = None
@@ -307,26 +308,26 @@ def place(events: list[Event], rng: Random, complexity: float = 1., rank: int = 
         uniform = np.array([rng.random() for _ in range(C)])
         cost -= -np.log(-np.log(np.clip(uniform, 1e-9, 1 - 1e-9)))
         order = np.argsort(cost)
-        best = int(order[0])
-        # Approach paths: among the best few, avoid targets flying through
-        # earlier unhit targets.
-        if visible:
-            shortlist = order[:6]
-            scores = []
-            for c in shortlist:
-                notes = approach_notes(group, stacked[c], chord, HEADINGS[first[shape_index[c]]])
-                conflicts = sum(path_conflict(n, o) for n in notes for o in recent_notes(visible, n))
-                scores.append(cost[c] + 1.5 * conflicts)
-            best = int(shortlist[int(np.argmin(scores))])
-        chosen = stacked[best]
+        best_score = float("inf")
+        # Use the actual approach angles for both notes, including pairs in
+        # the same phrase. Keep geometry and crowding as the primary costs.
+        for c in order[:12]:
+            if cost[c] >= best_score:
+                break
+            heading = HEADINGS[first[shape_index[c]]]
+            end_heading = HEADINGS[last[shape_index[c]]]
+            notes = approach_notes(group, stacked[c], chord, heading, end_heading)
+            conflicts = sum(path_conflict(n, o) for n in notes for o in recent_notes(visible, n))
+            conflicts += sum(path_conflict(a, b) for a, b in combinations(notes, 2) if abs(a[0] - b[0]) <= 610)
+            candidate_score = cost[c] + 3.5 * conflicts
+            if candidate_score < best_score:
+                best, best_notes, best_score = int(c), notes, candidate_score
         if key is not None:
             motifs.setdefault(key, (group[0].section, distances[best]))
-        heading = HEADINGS[first[shape_index[best]]]
-        end_heading = HEADINGS[last[shape_index[best]]]
-        apply(group, chosen, chord, heading, end_heading)
+        apply(group, best_notes, chord)
         for e in group:
-            for (x, y) in e.positions:
-                visible.append((e.time, x, y, e.beat))
+            for (x, y), angle in zip(e.positions, e.angles, strict=True):
+                visible.append((e.time, x, y, e.beat, angle, flight(e)))
         # Keep only targets that could still share the screen.
         horizon = group[-1].time - 6 * group[-1].period
         visible = [v for v in visible if v[0] >= horizon]
@@ -359,11 +360,12 @@ def approach_angle(x, y, heading):
     return round(degrees(atan2(ny, nx)), 1)
 
 
-def approach_notes(group, points, chord, heading):
+def approach_notes(group, points, chord, heading, end_heading):
     notes = []
     for i, e in enumerate(group):
         x, y = points[i]
-        notes.append((e.time, x, y, approach_angle(x, y, heading), flight(e)))
+        direction = heading if i < len(group) / 2 else end_heading
+        notes.append((e.time, x, y, approach_angle(x, y, direction), flight(e)))
     for k, i in enumerate(chord):
         x, y = points[len(group) + k]
         notes.append((group[i].time, x, y, approach_angle(x, y, heading), flight(group[i])))
@@ -372,19 +374,19 @@ def approach_notes(group, points, chord, heading):
 
 def recent_notes(visible, note):
     t = note[0]
-    return [(vt, vx, vy, 0., note[4]) for vt, vx, vy, _ in visible if 0 < t - vt <= 610]
+    return [(vt, vx, vy, angle, vision) for vt, vx, vy, _, angle, vision in visible if 0 < t - vt <= 610]
 
 
-def apply(group, points, chord, heading, end_heading):
+def apply(group, notes, chord):
     partner_of = {i: len(group) + k for k, i in enumerate(chord)}
     for i, e in enumerate(group):
-        x, y = (int(v) for v in points[i])
-        e.positions = [(x, y)]
-        e.angles = [approach_angle(x, y, heading if i < len(group) / 2 else end_heading)]
+        _, x, y, angle, _ = notes[i]
+        e.positions = [(int(x), int(y))]
+        e.angles = [angle]
         if i in partner_of:
-            px, py = (int(v) for v in points[partner_of[i]])
-            e.positions.append((px, py))
-            e.angles.append(approach_angle(px, py, heading))
+            _, px, py, partner_angle, _ = notes[partner_of[i]]
+            e.positions.append((int(px), int(py)))
+            e.angles.append(partner_angle)
 
 
 def place_chains(events):
