@@ -37,8 +37,12 @@ def test_merge_renumbers_packages_and_unlocks(tmp_path, capsys):
     table = unlock_fixture()
     base = write(tmp_path / "base/rom", "pv_db.txt", original)
     write(base.parent, UNLOCK_PATH, table.serialize())
-    a = package(tmp_path / "a", 601, "A", original=original, table=table)
-    b = package(tmp_path / "b", 601, "B", original=original, table=table)
+    field_base = b"# Base fields\r\npv_600.field.01.stage=STGNS_BASE\r\n"
+    write(base.parent, "pv_field.txt", field_base)
+    a = package(tmp_path / "a", 601, "A", original=original, table=table,
+                extras=[("pv_field.txt", field_base + b"pv_601.field.01.stage=STGNS_A\r\n")])
+    b = package(tmp_path / "b", 601, "B", original=original, table=table,
+                extras=[("pv_field.txt", b"pv_601.field.01.stage=STGNS_B\r\n")])
     c = package(tmp_path / "c", 602, "C", original=original, table=table)
     asset = tmp_path / "asset/rom_patch"
     write(asset, "rom/2d/example.bin", b"simple")
@@ -59,6 +63,9 @@ def test_merge_renumbers_packages_and_unlocks(tmp_path, capsys):
         assert (merged / path).read_bytes() == b"B"
     assert (merged / "script/pv601/pv_601_extreme.dsc").read_bytes() == b"A"
     assert (merged / "2d/example.bin").read_bytes() == b"simple"
+    assert (merged / "pv_field.txt").read_bytes() == (
+        field_base + b"pv_601.field.01.stage=STGNS_A\r\npv_603.field.01.stage=STGNS_B\r\n"
+    )
     assert list(UnlockTable.read((merged / UNLOCK_PATH).read_bytes()).pv_records) == [600, 601, 603, 602]
 
 
@@ -91,3 +98,16 @@ def test_merge_refuses_unlock_side_table_changes(tmp_path):
     unlock.write_bytes(data)
     with pytest.raises(ValueError, match="non-PV sections"):
         merge_packages([mod], tmp_path / "out", pv_db=base)
+
+
+def test_merge_refuses_changes_to_base_fields(tmp_path):
+    original = b"pv_600.song_name=Base\r\n"
+    table = unlock_fixture()
+    base = write(tmp_path / "base", "pv_db.txt", original)
+    write(base.parent, UNLOCK_PATH, table.serialize())
+    write(base.parent, "pv_field.txt", b"pv_600.field.01.stage=STGNS_BASE\r\n")
+    mod = package(tmp_path / "mod", 601, "Mod", original=original, table=table,
+                  extras=[("pv_field.txt", b"pv_600.field.01.stage=STGNS_OTHER\r\n")])
+    with pytest.raises(ValueError, match="changes a base PV field"):
+        merge_packages([mod], tmp_path / "out", pv_db=base)
+    assert not (tmp_path / "out").exists()

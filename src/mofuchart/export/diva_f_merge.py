@@ -5,13 +5,15 @@ import re
 import shutil
 from pathlib import Path
 
-from .diva_f import PV_ASSET, _choose_id
+from .diva_f import PV_ASSET, _choose_id, append_pv_entries
 from .diva_f_layout import OVERRIDE, package_rom, relative_path, rom_files
+from .diva_f_pv import PV_FIELD_PATH
 from .diva_f_unlock import PV_SECTION, UNLOCK_PATH, UnlockTable, with_id
 from .ph_reader import staged_output
 
 PV_LINE = re.compile(r"pv_(\d+)\.([^=]+)=(.*)", re.I)
 DB = Path("pv_db.txt")
+FIELD = Path(PV_FIELD_PATH)
 UNLOCK = Path(UNLOCK_PATH)
 PATH_KEYS = {"script_file_name", "song_file_name", "movie_file_name"}
 
@@ -109,11 +111,27 @@ def merge_packages(
         base_unlock = UnlockTable.read((pv_db.parent / UNLOCK).read_bytes())
         occupied.update(base_unlock.pv_records)
 
+    base_field_data = None
+    base_fields = {}
+    if any(FIELD in files for _, _, files in inputs):
+        base_field_data = (pv_db.parent / FIELD).read_bytes()
+        base_fields = pv_entries(base_field_data)
+        occupied.update(base_fields)
+
+    merged_fields = {}
     merged_entries, merged_files, unlock_additions = {}, {}, []
     allocated, directories, changes = {}, {}, []
     for package, entries, files in inputs:
         unlock = files.pop(UNLOCK, None)
         rows = _merge_unlock(base_unlock, UnlockTable.read(unlock.read_bytes())) if unlock else {}
+        field_db = files.pop(FIELD, None)
+        fields_by_id = pv_entries(field_db.read_bytes()) if field_db is not None else {}
+        field_additions = {pv_id: fields for pv_id, fields in fields_by_id.items()
+                           if fields != base_fields.get(pv_id)}
+        if field_additions.keys() & base_fields.keys():
+            raise ValueError(f"Override changes a base PV field record: {package}")
+        if field_additions.keys() - entries.keys():
+            raise ValueError(f"PV field records must belong to the corresponding package: {package}")
         if rows.keys() - entries.keys():
             raise ValueError(f"Unlock PV IDs must belong to the corresponding package: {package}")
 
@@ -133,12 +151,14 @@ def merge_packages(
                 if destination != pv_id and row[4:] != base_unlock.clone_unconditional(destination).pv_records[destination][4:]:
                     raise ValueError(f"Cannot renumber conditional unlock record for PV {pv_id}")
                 unlock_additions.append(with_id(row, destination))
+            if pv_id in field_additions:
+                merged_fields[destination] = field_additions[pv_id]
             merged_entries[destination] = fields
             occupied.add(destination)
 
         for relative, source in files.items():
             canonical = relative.as_posix().casefold()
-            if canonical in {"pv_db.txt", UNLOCK_PATH.casefold()}:
+            if canonical in {"pv_db.txt", PV_FIELD_PATH, UNLOCK_PATH.casefold()}:
                 raise ValueError(f"Unsupported spelling for shared database {relative}")
             old = allocated.get(canonical)
             if old is not None:
@@ -158,10 +178,9 @@ def merge_packages(
     with staged_output(output) as stage:
         rom = stage / OVERRIDE
         rom.mkdir(parents=True)
-        payload = b"".join(f"pv_{pv_id:03}.{key}={value}\r\n".encode("utf-8")
-                           for pv_id, fields in merged_entries.items() for key, value in fields.items())
-        separator = b"\r\n" if payload and not original.endswith(b"\n") else b""
-        (rom / DB).write_bytes(original + separator + payload)
+        (rom / DB).write_bytes(append_pv_entries(original, merged_entries))
+        if base_field_data is not None:
+            (rom / FIELD).write_bytes(append_pv_entries(base_field_data, merged_fields))
         if base_unlock is not None:
             (rom / UNLOCK).parent.mkdir()
             (rom / UNLOCK).write_bytes(base_unlock.add(tuple(unlock_additions)).serialize())
