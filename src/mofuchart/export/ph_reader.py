@@ -7,8 +7,11 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import soundfile as sf
+
+from ..install import data_directory
 
 DIFFICULTY_NAMES = ("easy", "normal", "hard", "extreme", "extra extreme")
 MEGAMIX_GAME = "Hatsune Miku: Project DIVA Mega Mix+"
@@ -63,6 +66,9 @@ class Song:
     preview: int
     tempos: tuple[Tempo, ...]
     charts: tuple[Chart, ...]
+    video: Path | None = None
+    audio_offset_ms: int = 0
+    video_offset_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -137,11 +143,15 @@ def _read_note(point: dict, duration_ms: float) -> Note:
     )
 
 
-def _read_chart(folder: Path, name: str, metadata: dict, duration_ms: float) -> Chart:
+def _read_chart(folder: Path, name: str, metadata: dict, duration_ms: float) -> tuple[Chart, dict | None]:
     path = _local_file(folder, metadata.get("file", f"{name.replace(' ', '_')}.json"))
     data = _read_json(path)
-    if data.get("format_version") != 2 or not isinstance(data.get("layers"), list):
-        raise ValueError(f"{path.name} must contain a format version 2 chart")
+    version = data.get("format_version", 1)
+    if version not in (1, 2) or not isinstance(data.get("layers"), list):
+        raise ValueError(f"{path.name} must contain a format version 1 or 2 chart")
+    settings = data.get("editor_settings", {}) if version == 1 else None
+    if settings is not None and not isinstance(settings, dict):
+        raise ValueError(f"Invalid editor settings in {path.name}")
     stars = _number(metadata.get("stars", 0), "stars")
     if not 0 <= stars <= 10:
         raise ValueError(f"{path.name} has a rating outside 0–10")
@@ -171,9 +181,10 @@ def _read_chart(folder: Path, name: str, metadata: dict, duration_ms: float) -> 
         raise ValueError(f"{path.name} has no notes")
     order = sorted(range(len(notes)), key=lambda index: notes[index].time)
     indexes = {old: new for new, old in enumerate(order)}
-    return Chart(name, stars, tuple(notes[index] for index in order), {
+    chart = Chart(name, stars, tuple(notes[index] for index in order), {
         indexes[head]: tuple(indexes[piece] for piece in pieces) for head, pieces in chains.items()
     })
+    return chart, settings
 
 
 def _read_tempo(point: dict) -> Tempo:
@@ -191,7 +202,80 @@ def _read_tempo(point: dict) -> Tempo:
     return tempo
 
 
-def read_song(folder: Path) -> Song:
+def _youtube_id(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"[\w-]{11}", value, flags=re.ASCII):
+        return value
+    try:
+        url = urlsplit(value)
+        host = url.hostname or ""
+    except ValueError:
+        return None
+    if host == "youtu.be":
+        key = url.path.strip("/")
+    elif host in ("youtube.com", "www.youtube.com", "m.youtube.com", "www.youtube-nocookie.com"):
+        key = parse_qs(url.query).get("v", [""])[0] if url.path == "/watch" else url.path.rsplit("/", 1)[-1]
+    else:
+        return None
+    return key if re.fullmatch(r"[\w-]{11}", key, flags=re.ASCII) else None
+
+
+def _video_cache_file(cache: Path, key: str | None) -> Path | None:
+    if key:
+        try:
+            metadata = json.loads((cache / "yt_cache.json").read_text(encoding="utf-8"))
+            extension = metadata["cache"][key]["video_ext"]
+        except (OSError, ValueError, KeyError, TypeError):
+            extension = None
+        extensions = ("mp4", "webm", "mkv")
+        if isinstance(extension, str) and re.fullmatch(r"[A-Za-z0-9]+", extension):
+            extensions = (extension, *extensions) if extension != "ogg" else extensions
+        for suffix in extensions:
+            candidate = cache / f"{key}.{suffix}"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _resolve_media(folder: Path, data: dict, cache: Path) -> tuple[Path, Path | None, int, int]:
+    default_key = _youtube_id(data.get("youtube_url"))
+    audio = _local_file(folder, data["audio"]) if data.get("audio") else None
+    video = _local_file(folder, data["video"]) if data.get("video") else _video_cache_file(cache, default_key)
+    video_offset = _integer(data.get("video_offset", 0), "video_offset")
+    if audio is None and default_key:
+        cached_audio = cache / f"{default_key}.ogg"
+        if cached_audio.is_file():
+            audio = cached_audio
+    if audio is not None:
+        return audio, video, 0, video_offset
+
+    variants = data.get("song_variants", [])
+    if not isinstance(variants, list) or any(not isinstance(variant, dict) for variant in variants):
+        raise ValueError("Invalid PH song_variants")
+    for variant in variants:
+        key = _youtube_id(variant.get("variant_url"))
+        if key is None or not (audio := cache / f"{key}.ogg").is_file():
+            continue
+        offset = _integer(variant.get("variant_offset", 0), "variant_offset")
+        if variant.get("variant_video") or (not data.get("video") and not variant.get("audio_only", False)):
+            video = (_local_file(folder, variant["variant_video"]) if variant.get("variant_video")
+                     else _video_cache_file(cache, key))
+        if not variant.get("audio_only", False):
+            video_offset = offset + _integer(variant.get("video_offset", 0), "variant video_offset")
+        return audio, video, offset, video_offset
+    raise ValueError(f"No local PH audio or cached YouTube audio found in {cache}")
+
+
+def audio_offset_filter(offset_ms: int) -> list[str]:
+    if offset_ms > 0:
+        return ["-af", f"adelay={offset_ms}:all=1"]
+    if offset_ms < 0:
+        return ["-af", f"atrim=start={-offset_ms / 1000:.3f},asetpts=PTS-STARTPTS"]
+    return []
+
+
+def read_song(folder: Path, *, youtube_cache: Path | None = None) -> Song:
     """Validate the input format without enforcing MofuChart's generation heuristics."""
     data = _read_json(_local_file(folder, "song.json"))
     title, artist = data.get("title"), data.get("artist", "")
@@ -200,9 +284,10 @@ def read_song(folder: Path) -> Song:
         raise ValueError("Invalid PH song type, title or credits")
     if not title.strip():
         raise ValueError("Missing PH song title")
-    audio = _local_file(folder, data.get("audio"))
+    cache = youtube_cache if youtube_cache is not None else data_directory() / "youtube_dl/cache"
+    audio, video, audio_offset, video_offset = _resolve_media(folder, data, cache)
     try:
-        duration = sf.info(audio).duration
+        duration = sf.info(audio).duration + audio_offset / 1000
     except RuntimeError as exc:
         raise ValueError(f"Invalid PH audio {audio.name}: {exc}") from exc
     if not math.isfinite(duration) or duration <= 0:
@@ -228,8 +313,18 @@ def read_song(folder: Path) -> Song:
         if normalized not in DIFFICULTY_NAMES or normalized in by_name or not isinstance(meta, dict):
             raise ValueError(f"Unsupported or duplicate PH difficulty {name!r}")
         by_name[normalized] = _read_chart(folder, normalized, meta, duration * 1000)
+    ordered = [by_name[name] for name in DIFFICULTY_NAMES if name in by_name]
+    if not tempos:
+        legacy = next((settings for _, settings in ordered if settings is not None), None)
+        if legacy is not None:
+            meter = legacy.get("beats_per_bar", 4)
+            offset = round(_number(legacy.get("offset", 0), "editor offset") * 1000)
+            tempos = (_read_tempo({
+                "time": offset, "bpm": bpm,
+                "time_signature": {"numerator": meter, "denominator": 1 if meter == 1 else 4},
+            }),)
     return Song(title, artist, creator, bpm, audio, duration, preview, tempos,
-                tuple(by_name[name] for name in DIFFICULTY_NAMES if name in by_name))
+                tuple(chart for chart, _ in ordered), video, audio_offset, video_offset)
 
 
 def require_local_output(path: Path, game_dir: Path | None = None) -> None:

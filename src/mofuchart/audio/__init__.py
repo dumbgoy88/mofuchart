@@ -43,8 +43,8 @@ def integrated_loudness(path: Path) -> float | None:
     return None
 
 
-def write_ogg(source: Path, dest: Path) -> None:
+def write_ogg(source: Path, dest: Path, *, filters: tuple[str, ...] | list[str] = ()) -> None:
     ffmpeg([
         "-loglevel", "error", "-i", str(source.resolve()), "-map", "0:a:0",
-        "-map_metadata", "-1", "-c:a", "libvorbis", "-q:a", "6", "-y", str(dest),
+        "-map_metadata", "-1", *filters, "-c:a", "libvorbis", "-q:a", "6", "-y", str(dest),
     ])

@@ -11,7 +11,9 @@ from pathlib import Path
 import soundfile as sf
 
 from ..audio import write_ogg
-from .ph_reader import Chart, ExportResult, Song, read_song, require_local_output, single_line, staged_output
+from .ph_reader import (
+    Chart, ExportResult, Song, audio_offset_filter, read_song, require_local_output, single_line, staged_output,
+)
 
 FACE = (3, 0, 1, 2)
 DIRECTION = (7, 4, 5, 6)
@@ -131,9 +133,9 @@ def export_song(source: Path, output: Path) -> ExportResult:
             audio = folder / "movie.ogg"
             if first_audio is not None:
                 shutil.copyfile(first_audio, audio)
-            elif (audio_info.format, audio_info.subtype) == ("OGG", "VORBIS"):
+            elif not song.audio_offset_ms and (audio_info.format, audio_info.subtype) == ("OGG", "VORBIS"):
                 shutil.copyfile(song.audio, audio)
             else:
-                write_ogg(song.audio, audio)
+                write_ogg(song.audio, audio, filters=audio_offset_filter(song.audio_offset_ms))
             first_audio = audio
     return ExportResult(output, tuple(warnings))

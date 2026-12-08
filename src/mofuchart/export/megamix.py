@@ -16,7 +16,7 @@ from ..audio import ffmpeg
 from ..install import MANIFEST, OWNER, checksum, install_lock
 from ..steam import detect_installs
 from .ph_reader import (
-    MEGAMIX_GAME, Chart, ExportResult, Song, Tempo, read_song, require_local_output,
+    MEGAMIX_GAME, Chart, ExportResult, Song, Tempo, audio_offset_filter, read_song, require_local_output,
     single_line, staged_output,
 )
 
@@ -280,11 +280,14 @@ def export_song(source: Path, output: Path, *, pv_id: int | None = None,
             (rom / "script" / f"{stem}_{suffix}.dsc").write_bytes(write_dsc(song, chart))
         audio = rom / "sound/song" / f"{stem}.ogg"
         info = sf.info(song.audio)
-        if (info.format, info.subtype, info.channels, info.samplerate) == ("OGG", "VORBIS", 2, 44100):
+        if not song.audio_offset_ms and (
+            info.format, info.subtype, info.channels, info.samplerate
+        ) == ("OGG", "VORBIS", 2, 44100):
             shutil.copyfile(song.audio, audio)
         else:
             ffmpeg(["-loglevel", "error", "-i", str(song.audio.resolve()), "-map", "0:a:0",
-                    "-map_metadata", "-1", "-ac", "2", "-ar", "44100", "-c:a", "libvorbis",
+                    "-map_metadata", "-1", *audio_offset_filter(song.audio_offset_ms),
+                    "-ac", "2", "-ar", "44100", "-c:a", "libvorbis",
                     "-q:a", "6", str(audio.resolve())])
     return ExportResult(output / "mods" / name, tuple(warnings), pv_id)
 
