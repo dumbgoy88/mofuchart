@@ -11,7 +11,7 @@ from pathlib import Path
 from .analysis import analyze, cache_entries
 from .difficulty import DIFFICULTIES
 from . import diva_f_install
-from .export import diva_f, megamix, ppd
+from .export import diva_f, diva_f_merge, megamix, ppd
 from .export.heartbeat import Metadata, chart_data, export_song, write_json
 from .export.ph_reader import require_local_output
 from .evaluate import evaluate_folder
@@ -195,6 +195,11 @@ def build_parser():
     conversion.add_argument("--layout", choices=tuple(diva_f.TITLE_IDS), help="Vita install layout (default rom-patch)")
     conversion.add_argument("--title-id", help="Override the Vita title ID")
     conversion.add_argument("--unlock-record", action="store_true", help="Add a PV record to the adjacent MMFE unlock list")
+    merger = commands.add_parser("merge-diva-f", help="Merge Vita overrides against a loose base ROM")
+    merger.add_argument("packages", nargs="+", type=Path)
+    merger.add_argument("--pv-db", required=True, type=Path, help="Base loose rom/pv_db.txt")
+    merger.add_argument("--out", required=True, type=Path)
+    merger.add_argument("--renumber", action="store_true", help="Assign fresh IDs to colliding PVs")
     validation_parser = commands.add_parser("validate", help="Validate a generated song folder")
     validation_parser.add_argument("path", type=Path)
     evaluation = commands.add_parser("evaluate", help="Compare generated charts with official Mega Mix+ priors")
@@ -248,6 +253,12 @@ def main(argv=None) -> int:
                 return int(bool(failures))
             case "export":
                 announce_export(convert_export(args.song_dir, args.out, args), args.format)
+            case "merge-diva-f":
+                require_local_output(args.out)
+                for package, old, new in diva_f_merge.merge_packages(args.packages, args.out, pv_db=args.pv_db,
+                                                                      renumber=args.renumber):
+                    print(f"{package}: PV {old} → {new}")
+                print(args.out / "rom_patch/rom")
             case "validate":
                 path = args.path.parent if args.path.is_file() and args.path.name == "song.json" else args.path
                 result = validate(path)

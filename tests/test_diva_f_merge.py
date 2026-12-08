@@ -1,0 +1,93 @@
+import pytest
+
+from mofuchart.cli import main
+from mofuchart.export.diva_f_merge import merge_packages
+from mofuchart.export.diva_f_unlock import UNLOCK_PATH, UnlockTable
+from test_diva_f import unlock_fixture
+
+
+def write(folder, path, data):
+    target = folder / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return target
+
+
+def package(root, pv_id, name, *, original, table, extras=()):
+    rom = root / "PCSE00326/rom_patch/rom"
+    stem = f"pv_{pv_id:03}"
+    files = {
+        "difficulty.extreme.script_file_name": f"script/pv{pv_id:03}/{stem}_extreme.dsc",
+        "song_file_name": f"sound/song/{stem}.ogg",
+        "movie_file_name": f"movie/{stem}.avc",
+    }
+    db = original + f"{stem}.song_name={name}\r\n".encode()
+    for key, value in files.items():
+        write(rom, value, name.encode())
+        db += f"{stem}.{key}=rom/{value}\r\n".encode()
+    write(rom, "pv_db.txt", db)
+    write(rom, UNLOCK_PATH, table.clone_unconditional(pv_id).serialize())
+    for path, data in extras:
+        write(rom, path, data)
+    return root
+
+
+def test_merge_renumbers_packages_and_unlocks(tmp_path, capsys):
+    original = b"pv_600.song_name=Base\r\n"
+    table = unlock_fixture()
+    base = write(tmp_path / "base/rom", "pv_db.txt", original)
+    write(base.parent, UNLOCK_PATH, table.serialize())
+    a = package(tmp_path / "a", 601, "A", original=original, table=table)
+    b = package(tmp_path / "b", 601, "B", original=original, table=table)
+    c = package(tmp_path / "c", 602, "C", original=original, table=table)
+    asset = tmp_path / "asset/rom_patch"
+    write(asset, "rom/2d/example.bin", b"simple")
+    out = tmp_path / "merged"
+    argv = ["merge-diva-f", str(a), str(b), str(c), str(asset), "--out", str(out), "--pv-db", str(base)]
+    assert main(argv) == 1
+    assert "PV ID collision 601" in capsys.readouterr().err
+    assert not out.exists()
+    assert main([*argv, "--renumber"]) == 0
+    assert "PV 601 → 603" in capsys.readouterr().out
+    merged = out / "rom_patch/rom"
+    db = (merged / "pv_db.txt").read_bytes()
+    assert db.startswith(original) and db.count(original) == 1
+    assert b"pv_603.difficulty.extreme.script_file_name=rom/script/pv603/pv_603_extreme.dsc" in db
+    assert b"pv_603.movie_file_name=rom/movie/pv_603.avc" in db
+    assert b"pv_603.song_file_name=rom/sound/song/pv_603.ogg" in db
+    for path in ("script/pv603/pv_603_extreme.dsc", "sound/song/pv_603.ogg", "movie/pv_603.avc"):
+        assert (merged / path).read_bytes() == b"B"
+    assert (merged / "script/pv601/pv_601_extreme.dsc").read_bytes() == b"A"
+    assert (merged / "2d/example.bin").read_bytes() == b"simple"
+    assert list(UnlockTable.read((merged / UNLOCK_PATH).read_bytes()).pv_records) == [600, 601, 603, 602]
+
+
+@pytest.mark.parametrize(("path", "payload"), [
+    ("2d/a.bin", b"conflict"),
+    ("2D/a.bin", b"same"),
+    ("2d/A.bin", b"same"),
+    ("2d", b"file-directory conflict"),
+    ("2d/a.bin/child", b"directory-file conflict"),
+])
+def test_merge_refuses_conflicting_files(tmp_path, path, payload):
+    base = write(tmp_path, "base/pv_db.txt", b"pv_600.song_name=Base\r\n")
+    first, second = tmp_path / "first/rom", tmp_path / "second/rom"
+    write(first, "2d/a.bin", b"same")
+    write(second, path, payload)
+    with pytest.raises(ValueError, match="collision|Conflicting"):
+        merge_packages([first, second], tmp_path / "out", pv_db=base)
+    assert not (tmp_path / "out").exists()
+
+
+def test_merge_refuses_unlock_side_table_changes(tmp_path):
+    original = b"pv_600.song_name=Base\r\n"
+    table = unlock_fixture()
+    base = write(tmp_path / "base", "pv_db.txt", original)
+    write(base.parent, UNLOCK_PATH, table.serialize())
+    mod = package(tmp_path / "mod", 601, "Mod", original=original, table=table)
+    unlock = mod / "PCSE00326/rom_patch/rom" / UNLOCK_PATH
+    data = bytearray(unlock.read_bytes())
+    data[128] = 1
+    unlock.write_bytes(data)
+    with pytest.raises(ValueError, match="non-PV sections"):
+        merge_packages([mod], tmp_path / "out", pv_db=base)
