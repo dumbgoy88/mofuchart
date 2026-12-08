@@ -15,12 +15,13 @@ from mofuchart.audio import SAMPLE_RATE, decode, integrated_loudness
 
 from .features import HOP, STEP, melody_features, normalize, onset_evidence, silence_regions
 from .models import Analysis
-from .separation import available, separate
+from .separation import available, separate, stereo_vocals
 from .structure import section_structure
 from .timing import estimate_timing, override_timing
 from .vocals import vocal_stem_features
 
 VERSION = "v10"
+STEREO_VOCAL_CACHE_VERSION = "v1-stereo-voice-htdemucs"
 
 
 def cache_directory() -> Path:
@@ -32,7 +33,7 @@ def cache_entries() -> list[Path]:
                   for path in cache_directory().glob(pattern))
 
 
-def extract(path: Path, digest: str, backend: str, *, receive_voice=None) -> Analysis:
+def extract(path: Path, digest: str, backend: str, *, receive_voice=None, receive_stereo=None) -> Analysis:
     samples = decode(path)
     duration = len(samples) / SAMPLE_RATE
     spectrum = librosa.stft(samples, n_fft=1024, hop_length=HOP)
@@ -41,7 +42,8 @@ def extract(path: Path, digest: str, backend: str, *, receive_voice=None) -> Ana
     stems = {}
     if backend == "demucs" and np.max(rms) >= 1e-5:
         try:
-            waveforms = separate(path, len(samples))
+            options = {"receive_stereo": receive_stereo} if receive_stereo is not None else {}
+            waveforms = separate(path, len(samples), **options)
             stems = {name: librosa.stft(wave, n_fft=1024, hop_length=HOP) for name, wave in waveforms.items()}
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"Demucs unavailable ({exc}). Using HPSS.", file=sys.stderr)
@@ -118,6 +120,27 @@ def write_json(cache: Path, data) -> None:
     ))
 
 
+def _stereo_voice_path(digest: str) -> Path:
+    return cache_directory() / f"{STEREO_VOCAL_CACHE_VERSION}-{digest}.npy"
+
+
+def cached_stereo_vocals(path: Path) -> np.ndarray:
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    cache = _stereo_voice_path(digest)
+    try:
+        with cache.open("rb") as stream:
+            data = np.load(stream, allow_pickle=False)
+        if (isinstance(data, np.ndarray) and data.dtype == np.float32 and data.ndim == 2
+                and data.shape[1] == 2 and len(data) and np.isfinite(data).all()):
+            return data
+    except (OSError, ValueError, EOFError):
+        pass
+    data = stereo_vocals(path)
+    write_cache(cache, lambda stream: np.save(stream, data, allow_pickle=False))
+    return data
+
+
 def analyze(
     path: Path, *, bpm: float | None = None, offset_ms: float | None = None, cached: bool = True,
     separation: str = "hpss", vocals: bool = False, lyrics: Path | None = None,
@@ -146,6 +169,9 @@ def analyze(
         if cached:
             write_cache(voice_cache, lambda stream: np.save(stream, samples, allow_pickle=False))
 
+    def receive_stereo(samples):
+        write_cache(_stereo_voice_path(digest), lambda stream: np.save(stream, samples, allow_pickle=False))
+
     if vocals and backend != "demucs":
         raise ValueError("Vocal note sourcing requires Demucs stems. Install the demucs extra.")
     lyric_text = lyrics.read_text(encoding="utf-8-sig") if lyrics is not None else ""
@@ -153,6 +179,8 @@ def analyze(
         raise ValueError("The lyrics file is empty.")
     if analysis is None:
         options = {"receive_voice": receive_voice} if backend == "demucs" and (cached or vocals) else {}
+        if backend == "demucs" and cached:
+            options["receive_stereo"] = receive_stereo
         analysis = extract(path, digest, backend, **options)
         if cached and (backend != "demucs" or voice is not None):
             write_json(cache, asdict(analysis))
