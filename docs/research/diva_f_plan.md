@@ -64,7 +64,18 @@ Each step up is a lot harder than the one before:
 3. **Generated 3D PV:** reuse stock motions and stages, and generate camera cuts (A3DA) and motion changes from the analysed beats and sections. diva_blender's A3DA reader is a reference for the format. Doable, but it's a project of its own.
 4. **Real choreography** (what MMFE did by hand in MMD): out of scope for automatic generation.
 
-## Converting existing charts (idea)
+## MMD → F PVs (idea)
+
+Convert the MMD **motion and camera**, not the MMD model. The game then animates its own character, so module (outfit) switching keeps working. MMFE seems to have worked this way: it credits DIVA modules ported to MMD, used to pose and build PVs, plus MMD-made cameras.
+- **Motion (VMD → DIVA motion):** retarget MMD bones to the DIVA skeleton. That's easy for motions made on DIVA-rigged MMD models. Ordinary MMD motions are harder: Japanese bone names, a different rest pose, leg IK and fingers all need handling. Also convert 30 fps to the game's frame rate. The F motion file format and its archive are not yet known **(assumed: per-PV motion files in farc archives)**.
+- **Face and mouth:** in the DIVA games, expressions, mouth shapes, eyes and hands are driven by commands in the PV script, not by the motion **(assumed for F; true of the FT command table)**. So MMD morph tracks would become extra commands from our DSC writer, which ties PVs to the chart exporter.
+- **Camera (VMD camera → A3DA):** diva_blender converts the other way, from A3DA to MMD, so it's a reference for both formats.
+- **Stages and props:** converting models is a separate, heavier job. Reuse stock F stages first.
+- **Before writing a converter,** check whether the tools MMFE credits (PD Tool, Skyth's MMM/MikuMikuLibrary) already import VMD or export F motions.
+- **Vita limits:** the Vita has less memory, and MMFE shipped lighter Vita builds, so long or dense motions may need trimming.
+- **Licensing:** MMD motions and cameras have creator-specific terms, and many forbid redistribution or use outside MMD. Use them locally unless the terms allow sharing.
+
+
 
 MofuChart's exporters already read a Project Heartbeat song (`export/ph_reader.py`) and write each target format, so PH acts as the shared middle format:
 - **PH → F:** works as soon as an F exporter exists.
