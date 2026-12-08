@@ -10,6 +10,16 @@ Status: planning only. Nothing here has been checked against the game's files, a
 - **PS3 (RPCS3):** later. RPCS3 often stalls building the SPU cache on this machine, so it isn't the main loop. If the two versions differ only in byte order and file wrapping, PS3 support is a platform option on the same writer.
 - **Reference:** the Project DIVA Mega Mix F Edition repository and releases, which the user will provide. That project already tests on PS3 and Vita side by side, so treat its outputs as the real exports to match.
 
+## Reference repositories (read 2026-12-07)
+
+- **[megamixfedition/mmfe](https://github.com/megamixfedition/mmfe) at `df64681db53ce41e03ba6a0b38f6509a7138dfdf`** (last commit 2021-10-05). The repository holds only a README and song-list text files: no code, formats or tools. The mod itself is distributed as Google Drive downloads of full repackaged game builds, which contain game assets. We did not download those and shouldn't use them as a corpus. What we learned from the README:
+  - The mod replaces F's song list with ported AFT/FT/Mega39's songs. It lists about 100 working songs on Vita and a slightly different song list on PS3 and RPCS3. **So F can take many new song slots, not just replacements.** That makes scope step 2 a realistic goal, not a stretch.
+  - **Packaging:** on PS3 the mod installs as a separate title (`MMFE00001`) beside vanilla F, and on Vita as a full `.vpk` app. RPCS3 users drop a patched `EBOOT.BIN` into the US title `BLUS31319`. Players must start a new save, and RPCS3 users must clear the vanilla F cache when switching between vanilla and modded F. So the mod ships a whole rebuilt game rather than a small override like rePatch. For our first goal, a rePatch override of one song is still the lighter route, but it hasn't been tested.
+  - **Charts:** redesigned for F with Chance Time and possibly technical zones. The README says "there will not be long notes" because they would have to be written by hand, and that a converter turning slide chains into long notes drifted out of sync. Find out exactly what F calls a "long note" and why converting to it drifts; this matters directly for our chain-to-star mapping.
+  - **Star notes on Vita** are normally played on the touchscreen. Stick input needs a reVita remap config. That's worth noting for both testing and how charts feel to play.
+  - **Tools the mod credits** (to look up next): Samyuu's Script Editor (DSC), UPDC and AE Template; Skyth's MMM and DB converter (likely MikuMikuLibrary); korenkonder's PD Tool. The DSC and database tools are the most likely sources for F format details.
+- **[megamixfedition/diva_blender](https://github.com/megamixfedition/diva_blender) at `a90151ea378907e82f5090cff0fe8a3c70b6bc61`** (GPL-3.0). Blender scripts that import A3DA camera and object animation and convert A3DA cameras to MMD. They handle PV visuals, not charts or song packaging, so they aren't relevant to a chart export. They'd only matter if we ever generate PV cameras.
+
 ## Scope, from most to least practical
 
 1. **Replace an existing song's chart and audio.** First goal.
