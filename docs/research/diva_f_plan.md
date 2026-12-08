@@ -64,6 +64,21 @@ Each step up is a lot harder than the one before:
 3. **Generated 3D PV:** reuse stock motions and stages, and generate camera cuts (A3DA) and motion changes from the analysed beats and sections. diva_blender's A3DA reader is a reference for the format. Doable, but it's a project of its own.
 4. **Real choreography** (what MMFE did by hand in MMD): out of scope for automatic generation.
 
+## Mega Mix+ → F PVs (idea, preferred over MMD)
+
+Mega Mix+ PVs come from the Future Tone engine, which descends from F. So their parts already target the DIVA skeleton and the same kinds of PV script commands, with no retargeting from MMD. This seems to be MMFE's main route, since the mod is "AFT/FT songs ported into F", and the tools it credits look like they do these conversions (likely uses, all unverified):
+- Script Editor (Samyuu): converting DSC files between game versions.
+- PD Tool (korenkonder): motion and A3DA conversion.
+- DB converter (Skyth): databases.
+
+The parts to convert, from easiest to hardest:
+- **PV script commands** (expressions, mouth, eyes, hands, camera and motion switches): DSC to DSC, translating FT opcodes to F ones and dropping the ones F doesn't have. This belongs with the chart converter.
+- **Motion:** FT motion files to F motion files. The skeleton is the same family, so this should be a format conversion, not a retarget **(assumed: check whether FT bones differ from F's)**.
+- **Camera (A3DA):** FT A3DA to whatever A3DA variant F reads.
+- **Stages, effects and AET:** the heaviest part. Textures and models need converting to Vita formats, and probably shrinking to fit memory. Reuse stock F stages first and convert stages last.
+
+Module (outfit) switching keeps working because only motion, camera and commands are converted, and the game draws its own character. Converted Mega Mix+ content comes from the user's own copy, so it stays on this machine for personal play.
+
 ## MMD → F PVs (idea)
 
 Convert the MMD **motion and camera**, not the MMD model. The game then animates its own character, so module (outfit) switching keeps working. MMFE seems to have worked this way: it credits DIVA modules ported to MMD, used to pose and build PVs, plus MMD-made cameras.
