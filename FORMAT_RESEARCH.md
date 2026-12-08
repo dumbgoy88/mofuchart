@@ -123,3 +123,7 @@ The earlier independent FT corpus parser and the independent F test decoder agre
 | PV 239 Extreme | 544 | 544 | 460 µs | 1101 | 116 |
 
 Offline media acceptance used official PV 001, read directly from the installed CPKs. The standard Demucs cache and quad writer produced decodable 48 kHz, four-channel Vorbis, 158.000 seconds, and FFmpeg decoded the generated H.264 background. The official PV and a synthetic loose-mod export both passed package-level checks. Timing, scoring and playback in Vita3K and on hardware remain unverified.
+
+### PV asset reference comparison
+
+[The Vita PV asset survey](docs/research/diva_f_pv_assets.md) compares same-song samples from MMFE PV 634/645 and Steam PV 023/001. It records source revisions, motion and bone differences, A3DA camera packing, stage/object-set references, texture measurements, and the remaining work to port each asset type. The findings come from local file inspection and do not establish live rendering compatibility.
