@@ -13,7 +13,7 @@ Status: planning only. Nothing here has been checked against the game's files, a
 ## Reference repositories (read 2026-12-07)
 
 - **[megamixfedition/mmfe](https://github.com/megamixfedition/mmfe) at `df64681db53ce41e03ba6a0b38f6509a7138dfdf`** (last commit 2021-10-05). The repository holds only a README and song-list text files: no code, formats or tools. The mod itself is distributed as Google Drive downloads: patched `EBOOT.BIN` files, PS3 PKGs and a Vita VPK. The README says the mod takes 10 GB, so those builds are complete game installs. Their charts, `pv_db` and packing are the real exports to compare against. Work from a copy on this machine, and keep it and anything extracted from it out of Git, as AGENTS.md requires. What we learned from the README:
-  - The mod replaces F's song list with ported AFT/FT/Mega39's songs. It lists about 100 working songs on Vita and a slightly different song list on PS3 and RPCS3. **So F can take many new song slots, not just replacements.** That makes scope step 2 a realistic goal, not a stretch.
+  - The mod adds ported AFT/FT/Mega39's songs on top of F's own. It lists about 100 working songs on Vita, far more than F shipped with, and a slightly different song list on PS3 and RPCS3. **So F can take many new song slots, not just replacements.** That makes scope step 2 a realistic goal, not a stretch.
   - **Packaging:** on PS3 the mod installs as a separate title (`MMFE00001`) beside vanilla F, and on Vita as a full `.vpk` app. RPCS3 users drop a patched `EBOOT.BIN` into the US title `BLUS31319`. Players must start a new save, and RPCS3 users must clear the vanilla F cache when switching between vanilla and modded F. So the mod ships a whole rebuilt game rather than a small override like rePatch. For our first goal, a rePatch override of one song is still the lighter route, but it hasn't been tested.
   - **Charts:** redesigned for F with Chance Time and possibly technical zones. The README says "there will not be long notes" because they would have to be written by hand, and that a converter turning slide chains into long notes drifted out of sync. Find out exactly what F calls a "long note" and why converting to it drifts; this matters directly for our chain-to-star mapping.
   - **Star notes on Vita** are normally played on the touchscreen. Stick input needs a reVita remap config. That's worth noting for both testing and how charts feel to play.
@@ -45,6 +45,32 @@ Status: planning only. Nothing here has been checked against the game's files, a
 
 - **Vita3K:** first check that F plays a whole song reliably on each regional title ID. Star notes are played with a mouse drag or a gamepad stick, not the touchscreen. Audio latency in the emulator means Vita3K shows whether a chart loads and plays, not whether it's in sync.
 - **Real Vita:** judges sync and how the chart feels to play.
+
+## Local dump
+
+Put the user's own Vita dump of Project DIVA f, plus its DLC (Extra Characters Pack, Snow Miku 2013 Costumes, Extra Songs Pack, DIVA Enhancement Pack), in `dumps/diva_f_vita/`. Git ignores it, along with title-ID folders, `*.vpk`, `*.pkg` and `*.farc`.
+
+## Mod loading without reinstalling (idea)
+
+- **rePatch** already overrides files without a reinstall: copy changed files into `ux0:rePatch/<TITLEID>/` over FTP or USB, then restart the game. Its weakness is that it replaces whole files, so two mods that both touch `pv_db` or the same archive overwrite each other.
+- **Merge on the PC (preferred):** a MofuChart command that takes several mod folders, merges their `pv_db` entries, checks PV IDs for collisions, repacks any shared archives, and writes **one** override folder. It then pushes that folder to the Vita over VitaShell's FTP, or into Vita3K's emulated `ux0:`. This needs no Vita code, works the same on the emulator and hardware, and can be tested like the existing installer (`install.py`) on a mock install.
+- **taiHEN plugin (later, if ever):** a C/vitasdk plugin that hooks file loading and merges `pv_db` at runtime, like DivaModLoader on PC. It's more convenient for players, but it's real reverse-engineering work and probably can't be tested in Vita3K **(assumed)**. Only consider it if the PC-side merge turns out to be too limiting.
+
+## PVs (idea)
+
+Each step up is a lot harder than the one before:
+1. **No custom PV:** chart and audio over an existing stage with the performer hidden or idle. This is the same audio-only approach the Mega Mix+ export uses (still unverified there).
+2. **Background video:** F can play videos behind the gameplay, since MMFE's credits mention recorded BG videos. Needs the movie format and encoder confirmed, probably CRI USM **(assumed)**.
+3. **Generated 3D PV:** reuse stock motions and stages, and generate camera cuts (A3DA) and motion changes from the analysed beats and sections. diva_blender's A3DA reader is a reference for the format. Doable, but it's a project of its own.
+4. **Real choreography** (what MMFE did by hand in MMD): out of scope for automatic generation.
+
+## Converting existing charts (idea)
+
+MofuChart's exporters already read a Project Heartbeat song (`export/ph_reader.py`) and write each target format, so PH acts as the shared middle format:
+- **PH → F:** works as soon as an F exporter exists.
+- **Mega Mix+ → F:** DSC to DSC within the same family. Add an FT DSC reader that builds a PH-shaped song (PH's own importer is the reference), then use the F exporter. The hard part is mapping FT slides, chains and doubles to F notes, which is where MMFE's out-of-sync "long notes" warning applies.
+- **PPD → F:** add a PPD reader (the test-side parser is a starting point). PPD allows more freeform notes, so expect to drop or simplify some.
+- Converted official charts and audio stay on the user's machine for personal play, like every other export.
 
 ## Milestones
 
