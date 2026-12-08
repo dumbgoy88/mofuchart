@@ -20,7 +20,7 @@ def ft_dsc():
         1, 90000, *target(15), 19, 0, 1, 2, 3, 4,
         1, 100000, 25, *target(15),
         1, 115000, *target(11),
-        1, 135050, 13, 0, 1, 7, 0, 1, 0, 1000, 84, 0,
+        1, 135050, 13, 0, 1, 7, 0, 1, 0, 1000, 27, 0, 1, 2, 3, 81, *([0] * 24), 84, 0,
         1, 200000, 65, 2, 18, 0, 1, 0, 20, 0, 1, 2, 3, 4, 65, 0,
         1, 300000, 32, 0,
     ]
@@ -32,7 +32,7 @@ def test_ft_chart_geometry_commands_and_clock(tmp_path):
     assert report.hit_ticks == (50123, 50123, 50123, 90000, 100000, 115000)
     assert report.end_ticks == 200000
     assert report.converted == {"EXPRESSION": 1, "MOUTH_ANIM": 1, "DATA_CAMERA": 1, "SET_MOTION": 1,
-                                "EYE_ANIM": 1, "HAND_ANIM": 1}
+                                "EYE_ANIM": 1, "HAND_ANIM": 1, "EDIT_MOTION": 1, "EDIT_CAMERA": 1}
     assert report.dropped == {"opcode 84": 1}
     song = Song("Test", "", "", 120, tmp_path / "audio.ogg", 2, 0, (), (report.chart,))
     script = write_dsc(song, report.chart)
@@ -51,7 +51,7 @@ def test_ft_chart_geometry_commands_and_clock(tmp_path):
             music = clock
         if op == 65:
             branch = args[0]
-        if op in (13, 7, 18, 19, 20, 22):
+        if op in (13, 7, 18, 19, 20, 22, 27, 81):
             converted.append((clock, op, args, branch))
     assert [(tick - music, op, args, branch) for tick, op, args, branch in converted] == [
         (event.tick, event.opcode, event.args, event.branch) for event in report.chart.pv_commands
