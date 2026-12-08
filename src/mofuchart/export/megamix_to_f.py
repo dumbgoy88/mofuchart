@@ -15,6 +15,7 @@ from .diva_f_merge import pv_entries
 from .ft_dsc import read_chart
 from .megamix import game_directory
 from .megamix_cpk import ARCHIVES, Member, read_index, rom_name
+from .megamix_pv import StockAssets, build_stock_pv, is_stock_edit
 from .ph_reader import DIFFICULTY_NAMES, ExportResult, Song, require_local_output
 
 CHART_KEY = re.compile(r"difficulty\.(easy|normal|hard|extreme)(?:\.(\d+))?\.script_file_name\Z")
@@ -80,7 +81,7 @@ def _read(asset: Path | Member) -> bytes:
     return asset.read_bytes() if isinstance(asset, Path) else asset.read()
 
 
-def _chart_refs(fields: dict[str, str]) -> dict[str, tuple[float, str]]:
+def _chart_refs(fields: dict[str, str]) -> dict[str, tuple[float, str, str]]:
     available = {}
     for key, asset in sorted(fields.items()):
         match = CHART_KEY.fullmatch(key)
@@ -98,7 +99,7 @@ def _chart_refs(fields: dict[str, str]) -> dict[str, tuple[float, str]]:
         stars = float(".".join(match.groups())) if match else float(level)
         if not math.isfinite(stars) or not 0 < stars <= 10:
             raise ValueError(f"Invalid Mega Mix+ difficulty rating {level!r}")
-        available.setdefault(name, (stars, asset))
+        available.setdefault(name, (stars, asset, prefix))
     if not available:
         raise ValueError("No supported Mega Mix+ difficulty chart paths")
     return available
@@ -136,14 +137,23 @@ def convert(
     fields = entries[pv_id]
     audio = _asset(files, fields.get("song_file_name", f"rom/sound/song/pv_{pv_id:03}.ogg"))
     refs = _chart_refs(fields)
-    reports = [
-        read_chart(_read(_asset(files, refs[name][1])), name, refs[name][0])
+    stock_edit = is_stock_edit(fields)
+    charts = [
+        (read_chart(_read(_asset(files, asset)), name, stars, stock_pv=stock_edit), prefix)
         for name in DIFFICULTY_NAMES if name in refs
+        for stars, asset, prefix in (refs[name],)
     ]
     bpm = float(fields.get("bpm", "120"))
     if not math.isfinite(bpm) or not 1 <= bpm <= 10_000:
         raise ValueError("Invalid Mega Mix+ song BPM")
     warnings = []
+    stock_pv = None
+    reports = [report for report, _ in charts]
+    if stock_edit:
+        stock_pv, reports, warnings = build_stock_pv(fields, charts, StockAssets.read(vita_options["pv_db"].parent))
+        if any(re.fullmatch(r"(?:.*\.)?performer\.0\.pv_costume", key) and value != "1"
+               for key, value in fields.items()):
+            warnings.append("The PV uses the Vita default costume. Mega Mix+ costume IDs differ")
     for report in reports:
         warnings.append(
             f"{report.chart.name.title()} source has {len(report.hit_ticks)} mapped targets. "
@@ -171,5 +181,5 @@ def convert(
         song = Song(fields.get("song_name", f"PV {pv_id}"), fields.get("songinfo.music", ""), "", bpm,
                     source, duration, min(round(preview * 1000), math.ceil(duration * 1000) - 1), (),
                     tuple(report.chart for report in reports), vocals=vocals)
-        result = diva_f.export_model(song, output, **vita_options)
+        result = diva_f.export_model(song, output, stock_pv=stock_pv, **vita_options)
     return replace(result, warnings=(*warnings, *result.warnings))

@@ -21,7 +21,9 @@ def target_type(note: Note) -> int:
     return face
 
 
-def fill_charts(charts: tuple[Chart, ...], policy: str) -> tuple[tuple[Chart, ...], list[str]]:
+def fill_charts(
+    charts: tuple[Chart, ...], policy: str, *, stock_pv: bool = False,
+) -> tuple[tuple[Chart, ...], list[str]]:
     slots = {chart.name: chart for chart in charts}
     warnings = []
     extra = slots.pop("extra extreme", None)
@@ -39,6 +41,11 @@ def fill_charts(charts: tuple[Chart, ...], policy: str) -> tuple[tuple[Chart, ..
         slots.update((name, replace(source, name=name)) for name in missing)
         warnings.append(f"Copied {source.name} to {', '.join(missing)}")
     elif missing and policy == "empty":
-        slots.update((name, Chart(name, 1, (), {})) for name in missing)
-        warnings.append(f"Filled {', '.join(missing)} with movie-only scripts")
+        for name in missing:
+            if stock_pv:
+                slots[name] = replace(source, name=name, stars=1, notes=(), chains={})
+            else:
+                slots[name] = Chart(name, 1, (), {})
+        media = "PV" if stock_pv else "movie"
+        warnings.append(f"Filled {', '.join(missing)} with {media}-only scripts")
     return tuple(slots[name] for name in DIFFICULTIES if name in slots), warnings

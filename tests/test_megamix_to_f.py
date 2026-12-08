@@ -102,3 +102,122 @@ def test_cli_converts_included_mod(tmp_path, monkeypatch, capsys):
     info = sf.info(result / "sound/song/pv_710.ogg")
     assert (info.channels, info.samplerate, info.subtype) == (4, 48000, "VORBIS")
     assert "Dropped: opcode 84=1" in capsys.readouterr().err
+
+
+def _stock_rom(rom):
+    """Build the classic table headers and string offsets used by the Vita reader."""
+    def binary(table, names):
+        payload = bytearray(table)
+        for offset, text in names.items():
+            struct.pack_into("<I", payload, offset, len(payload))
+            payload.extend(text.encode("ascii") + b"\0")
+        return bytes(payload)
+
+    def save(name, data=b""):
+        path = rom / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    motion_db = binary(
+        struct.pack("<14I", 1, 16, 0, 2, 0, 48, 1, 0, 0, 52, 1, 0, 0, 0),
+        {16: "CMN", 32: "EDT", 48: "CMN_MRA00_13_01", 52: "CMN_EDT_PSP01_50_42"},
+    )
+    save("rob/mot_db.farc",
+         struct.pack(">4sII11sII", b"FArc", 23, 16, b"mot_db.bin\0", 32, len(motion_db)) + b"\0" + motion_db)
+    save("rob/mot_CMN.farc")
+    save("rob/mot_EDT.farc")
+    save("objset/obj_db.bin", binary(struct.pack("<23I", 2, 2, 20, 0, 0, 0, 1, *([0] * 7),
+                                                  0, 2, *([0] * 7)),
+                                     {36: "stgns286.farc", 72: "stgns224.farc"}))
+    save("objset/stgns/stgns286.farc")
+    save("objset/stgns/stgns224.farc")
+    stages = bytearray(8 + 216)
+    struct.pack_into("<2I", stages, 0, 2, 8)
+    struct.pack_into("<I", stages, 16, 1)
+    struct.pack_into("<I", stages, 124, 2)
+    save("stage_data.bin", binary(stages, {8: "STGNS286", 116: "STGNS224"}))
+    save("2d/spr_db.bin", binary(struct.pack("<6I", 1, 8, 0, 0, 0, 0),
+                                 {12: "SPR_EDIT_PVBACK101", 16: "spr_edit_pvback101.bin"}))
+    save("2d/spr_edit_pvback101.farc")
+
+
+def test_cli_converts_stock_edit_pv(tmp_path, monkeypatch, capsys):
+    from mofuchart.export.diva_f_merge import pv_entries
+
+    base = tmp_path / "base/pv_db.txt"
+    base.parent.mkdir()
+    base.write_text("pv_600.song_name=Base\n")
+    base_fields = b"# Base fields\r\npv_600.field.01.stage=STGNS286\r\n"
+    (base.parent / "pv_field.txt").write_bytes(base_fields)
+    _stock_rom(base.parent)
+
+    mod = tmp_path / "mod"
+    rom = mod / "rom"
+    rom.mkdir(parents=True)
+    fields = {
+        "song_name": "Synthetic Edit",
+        "edit": "3",
+        "performer.num": "1",
+        "performer.0.chara": "MIK",
+        "song_file_name": "rom/audio.ogg",
+        "field.01.stage": "STGNS002",
+        "field.02.spr_set_back": "SPR_EDIT_PVBACK156",
+        "motion.01": "CMN_MCA00_50_42",
+        "motion.02": "CMN_MCA00_50_53",
+        "lyric.001": "Synthetic lyric",
+        "difficulty.extreme.0.script_file_name": "rom/script.dsc",
+        "difficulty.normal.0.script_file_name": "rom/script.dsc",
+        "difficulty.normal.0.motion.01": "CMN_MRA00_13_01",
+        "difficulty.normal.0.field.01.spr_set_back": "SPR_EDIT_PVBACK101",
+        "difficulty.normal.0.field.02.stage": "STGNS224",
+    }
+    (rom / "mod_pv_db.txt").write_text("".join(f"pv_1000.{key}={value}\n" for key, value in fields.items()))
+    words = (
+        0x14012316, 1, 0, 25, 58, 1000, 14, 1, 4, 0, 1, 8, 0, 1, 7, 0, 1, -1, 0,
+        31, *([0] * 21), 24, 1, -1, 24, 2, -1, 84, 2, 26, 31, 1,
+        6, 0, 240000, 135000, 45000, 250000, 200, 1, 1, 170000, 14, 2, 26, 31, 3, 32, 0,
+    )
+    (rom / "script.dsc").write_bytes(struct.pack(f"<{len(words)}i", *words))
+    audio = np.sin(np.arange(2 * 44100, dtype=np.float32) * (440 * 2 * np.pi / 44100)) * 0.25
+    sf.write(rom / "audio.ogg", audio, 44100, subtype="VORBIS")
+    monkeypatch.setattr("mofuchart.export.diva_f_media.cached_stereo_vocals",
+                        lambda path: np.zeros((len(audio), 2), dtype=np.float32))
+
+    out = tmp_path / "port"
+    assert main(["convert-megamix-to-f", "--mod-dir", str(mod), "--pv-db", str(base), "--out", str(out)]) == 0
+    result = out / "PCSE00326/rom_patch/rom"
+    entry = pv_entries((result / "pv_db.txt").read_bytes())[601]
+    assert "movie_file_name" not in entry and not (result / "movie").exists()
+    assert entry["lyric.001"] == "Synthetic lyric"
+    field_data = (result / "pv_field.txt").read_bytes()
+    assert field_data.startswith(base_fields)
+    field = pv_entries(field_data)[601]
+
+    scripts = {}
+    for slot, scene, motion in (
+        ("normal", ("spr_set_back", "SPR_EDIT_PVBACK101"), "CMN_MRA00_13_01"),
+        ("extreme", ("stage", "STGNS286"), "CMN_EDT_PSP01_50_42"),
+        ("easy", ("stage", "STGNS286"), "CMN_EDT_PSP01_50_42"),
+        ("hard", ("stage", "STGNS286"), "CMN_EDT_PSP01_50_42"),
+    ):
+        script = (result / f"script/pv601/pv_601_{slot}.dsc").read_bytes()
+        scripts[slot] = script
+        commands = decode_dsc(script)
+        field_switches = [args[0] for op, args in commands if op == 14]
+        assert len(field_switches) == 2
+        assert field[f"field.{field_switches[0]:02}.{scene[0]}"] == scene[1]
+        assert field[f"field.{field_switches[1]:02}.stage"] == "STGNS224"
+        indices = [args[1] for op, args in commands if op in (7, 8)]
+        assert len(indices) == 2 and all(entry[f"motion.{index:02}"] == motion for index in indices)
+        assert [args for op, args in commands if op == 4] == [(0, 1)]
+        assert [args for op, args in commands if op == 24] == [(1, -1)]
+        assert [args for op, args in commands if op == 26] == [(31, 1), (31, 3)]
+        assert [args for op, args in commands if op == 31] == [(0,) * 21]
+        assert not any(op in (67, 68, 84) for op, _ in commands)
+    assert scripts["easy"] == scripts["extreme"] == scripts["hard"]
+    warnings = capsys.readouterr().err
+    assert "Stage STGNS002 → STGNS286" in warnings
+    assert "Motion CMN_MCA00_50_42 → CMN_EDT_PSP01_50_42" in warnings
+    assert "Motion CMN_MCA00_50_53 → CMN_EDT_PSP01_50_42" in warnings
+    assert "Sprite set SPR_EDIT_PVBACK156 → stage STGNS224" in warnings
+    assert "Dropped: LYRIC=1, TARGET_FLAG=1" in warnings

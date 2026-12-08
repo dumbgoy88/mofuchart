@@ -22,7 +22,7 @@ def _target(note: Note, flight: int, hold_length: int = -1, release: int = -1) -
     )
 
 
-def write_dsc(song: Song, chart: Chart) -> bytes:
+def write_dsc(song: Song, chart: Chart, *, stock_pv: bool = False) -> bytes:
     music, groups = target_schedule(song, chart)
     lead = max(0, -min((event.tick + music * 100 for event in chart.pv_commands), default=0))
     music_tick = music * 100 + lead
@@ -34,8 +34,13 @@ def write_dsc(song: Song, chart: Chart) -> bytes:
 
     commands = defaultdict(list)
     rounded_bpm = round(song.bpm)
-    commands[0].extend((PV_BRANCH_MODE, 0, MIKU_DISP, 0, 0, CHANGE_FIELD, 1, BAR_TIME_SET, rounded_bpm, 3))
-    commands[music_tick].extend((MOVIE_DISP, 1, MOVIE_PLAY, 1, MUSIC_PLAY))
+    commands[0].extend((PV_BRANCH_MODE, 0))
+    if not stock_pv:
+        commands[0].extend((MIKU_DISP, 0, 0, CHANGE_FIELD, 1))
+    commands[0].extend((BAR_TIME_SET, rounded_bpm, 3))
+    if not stock_pv:
+        commands[music_tick].extend((MOVIE_DISP, 1, MOVIE_PLAY, 1))
+    commands[music_tick].append(MUSIC_PLAY)
     for tick, events in groupby(chart.pv_commands, key=lambda event: music_tick + event.tick):
         branch = 0
         for event in events:

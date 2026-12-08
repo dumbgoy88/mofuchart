@@ -31,6 +31,11 @@ REPLACED_COMMANDS = {
     4: "MIKU_DISP", 14: "CHANGE_FIELD", 24: "LYRIC", 26: "MODE_SELECT", 34: "EDIT_LYRIC",
     35: "EDIT_TARGET", 44: "EDIT_DISP", 67: "MOVIE_PLAY", 68: "MOVIE_DISP", 82: "EDIT_MODE_SELECT",
 }
+STOCK_PV_COMMANDS = {
+    **{op: PV_COMMANDS[op] for op in (2, 3, 5, 7, 8, 18, 19, 20, 21, 22, 23, 29, 31, 33, 49, 52, 56, 59, 60, 62, 83)},
+    4: "MIKU_DISP", 14: "CHANGE_FIELD", 24: "LYRIC", 26: "MODE_SELECT",
+}
+FT_ONLY = {84: "TARGET_FLAG", 87: "HAND_SCALE", 89: "FACE_TYPE"}
 TARGET_BUTTONS = {target: button for button, target in enumerate(BUTTONS)}
 TARGET_BUTTONS.update({held + 4: TARGET_BUTTONS[held] for held in range(4)})
 TARGET_BUTTONS.update({chance + 18: TARGET_BUTTONS[chance] for chance in range(4)})
@@ -46,7 +51,8 @@ class FTChart:
     dropped: Counter
 
 
-def read_chart(data: bytes, name: str, stars: float) -> FTChart:
+def read_chart(data: bytes, name: str, stars: float, *, stock_pv: bool = False) -> FTChart:
+    visual_commands = STOCK_PV_COMMANDS if stock_pv else PV_COMMANDS
     commands = read_dsc(data, allow_console_header=True)
     targets, pv = [], []
     music, end, flight = None, None, None
@@ -83,11 +89,12 @@ def read_chart(data: bytes, name: str, stars: float) -> FTChart:
                         hold=4 <= target <= 7, distance=distance / 250, amplitude=amplitude,
                         frequency=frequency, flight_ms=flight)
             targets.append((time + flight * 100, note))
-        elif op in PV_COMMANDS and branch in (0, 1, 2):
+        elif op in visual_commands and branch in (0, 1, 2) and (op != 26 or args in ((31, 1), (31, 3))):
             pv.append(PVCommand(time, op, args, branch))
-            converted[PV_COMMANDS[op]] += 1
+            converted[visual_commands[op]] += 1
         elif op != END:
-            dropped[PV_COMMANDS.get(op, REPLACED_COMMANDS.get(op, f"opcode {op}"))] += 1
+            name_in_f = PV_COMMANDS.get(op) or REPLACED_COMMANDS.get(op)
+            dropped[name_in_f or (FT_ONLY.get(op) if stock_pv else None) or f"opcode {op}"] += 1
     if music is None or end is None or end < music:
         raise ValueError(f"{name}: incomplete FT music timeline")
     targets.sort(key=lambda target: target[0])
