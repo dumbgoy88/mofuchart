@@ -11,7 +11,7 @@ from pathlib import Path
 from .analysis import analyze, cache_entries
 from .difficulty import DIFFICULTIES
 from . import diva_f_install
-from .export import diva_f, diva_f_merge, megamix, ppd
+from .export import diva_f, diva_f_merge, megamix, megamix_to_f, ppd
 from .export.heartbeat import Metadata, chart_data, export_song, write_json
 from .export.ph_reader import require_local_output
 from .evaluate import evaluate_folder
@@ -79,6 +79,16 @@ def generate_options(parser):
 def megamix_export_options(parser):
     parser.add_argument("--pv-id", type=int, help="Override the automatically selected PV ID")
     parser.add_argument("--game-dir", type=Path, help="Select a Mega Mix+ installation for the read-only ID scan")
+
+
+def vita_export_options(parser, *, required=False):
+    parser.add_argument("--pv-db", type=Path, required=required, help="Base MMFE rom/pv_db.txt required by DIVA f")
+    parser.add_argument("--fill-difficulties", choices=("copy", "empty", "none"),
+                            help="Fill missing DIVA f slots by copying the highest chart (default), "
+                                 "using a movie-only script, or omitting the slot")
+    parser.add_argument("--layout", choices=tuple(diva_f.TITLE_IDS), help="Vita install layout (default rom-patch)")
+    parser.add_argument("--title-id", help="Override the Vita title ID")
+    parser.add_argument("--unlock-record", action="store_true", help="Add a PV record to the adjacent MMFE unlock list")
 
 
 def convert_export(source: Path, output: Path, args):
@@ -188,13 +198,13 @@ def build_parser():
     conversion.add_argument("--format", choices=(*EXPERIMENTAL_FORMATS, "diva-f"), required=True)
     conversion.add_argument("--out", type=Path, required=True)
     megamix_export_options(conversion)
-    conversion.add_argument("--pv-db", type=Path, help="Base MMFE rom/pv_db.txt required by DIVA f")
-    conversion.add_argument("--fill-difficulties", choices=("copy", "empty", "none"),
-                            help="Fill missing DIVA f slots by copying the highest chart (default), "
-                                 "using a movie-only script, or omitting the slot")
-    conversion.add_argument("--layout", choices=tuple(diva_f.TITLE_IDS), help="Vita install layout (default rom-patch)")
-    conversion.add_argument("--title-id", help="Override the Vita title ID")
-    conversion.add_argument("--unlock-record", action="store_true", help="Add a PV record to the adjacent MMFE unlock list")
+    vita_export_options(conversion)
+    port = commands.add_parser("convert-megamix-to-f", help="Convert a local Mega Mix+ PV to a Vita override")
+    port.add_argument("--mm-pv-id", type=int, help="Source PV ID in the official catalog or selected mod")
+    port.add_argument("--mod-dir", type=Path, help="Read a local DivaModLoader mod folder")
+    port.add_argument("--out", required=True, type=Path)
+    megamix_export_options(port)
+    vita_export_options(port, required=True)
     merger = commands.add_parser("merge-diva-f", help="Merge Vita overrides against a loose base ROM")
     merger.add_argument("packages", nargs="+", type=Path)
     merger.add_argument("--pv-db", required=True, type=Path, help="Base loose rom/pv_db.txt")
@@ -253,6 +263,15 @@ def main(argv=None) -> int:
                 return int(bool(failures))
             case "export":
                 announce_export(convert_export(args.song_dir, args.out, args), args.format)
+            case "convert-megamix-to-f":
+                if args.mm_pv_id is None and args.mod_dir is None:
+                    raise ValueError("Select an official song with --mm-pv-id or supply --mod-dir")
+                result = megamix_to_f.convert(
+                    args.out, mm_pv_id=args.mm_pv_id, mod_dir=args.mod_dir, game_dir=args.game_dir, pv_id=args.pv_id,
+                    pv_db=args.pv_db, layout=args.layout or "rom-patch", title_id=args.title_id,
+                    unlock_record=args.unlock_record, fill_difficulties=args.fill_difficulties or "copy",
+                )
+                announce_export(result, "diva-f")
             case "merge-diva-f":
                 require_local_output(args.out)
                 for package, old, new in diva_f_merge.merge_packages(args.packages, args.out, pv_db=args.pv_db,

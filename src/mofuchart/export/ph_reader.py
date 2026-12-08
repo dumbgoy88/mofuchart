@@ -36,11 +36,21 @@ class Note:
 
 
 @dataclass(frozen=True)
+class PVCommand:
+    tick: int  # Song-relative 10 µs units.
+    opcode: int
+    args: tuple[int, ...]
+    branch: int = 0
+
+
+@dataclass(frozen=True)
 class Chart:
     name: str
     stars: float
     notes: tuple[Note, ...]
     chains: dict[int, tuple[int, ...]]  # Indices into notes, grouped by head.
+    pv_commands: tuple[PVCommand, ...] = ()
+    pv_end_tick: int | None = None
 
 
 @dataclass(frozen=True)

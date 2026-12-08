@@ -109,3 +109,27 @@ Use the actual mod ID printed by export for uninstall. The installer refuses exi
 PPD writes score folders containing `data.ini`, difficulty-named `.ppd` files and `movie.ogg`. These folders go under PPD's configured songs directory. When a song has both Extreme and Extra Extreme, the export includes a second score folder whose Extreme slot contains Extra Extreme.
 
 See [TESTING.md](TESTING.md) for checks and [FORMAT_RESEARCH.md](FORMAT_RESEARCH.md) for the verified file format.
+
+## Experimental Project DIVA f Vita overrides
+
+Use a local loose MMFE `rom/pv_db.txt` as the base. The default package targets retail `PCSE00326` and its `rom_patch/rom` override folder. Use `--layout repatch` for a legacy `MMFE21622/rom` package or `--title-id` to select a different title ID. `--unlock-record` adds an unlock record using the adjacent MMFE unlock table.
+
+```sh
+BASE=/path/to/PCSE00326/rom/pv_db.txt
+uv run --locked --extra demucs mofuchart export ./ph-song --format diva-f \
+    --pv-db "$BASE" --unlock-record --out output/ph-vita
+
+uv run --locked --extra demucs mofuchart convert-megamix-to-f --mm-pv-id 1 \
+    --game-dir '/path/to/Hatsune Miku Project DIVA Mega Mix Plus' \
+    --pv-db "$BASE" --unlock-record --out output/mm-vita
+
+uv run --locked mofuchart merge-diva-f output/ph-vita output/mm-vita \
+    --pv-db "$BASE" --renumber --out output/merged-vita
+
+uv run --locked mofuchart install output/merged-vita --format diva-f \
+    --app-dir /path/to/PCSE00326 --yes
+uv run --locked mofuchart uninstall PCSE00326 --format diva-f \
+    --app-dir /path/to/PCSE00326 --yes
+```
+
+For loose Mega Mix+ mods, pass `--mod-dir /path/to/mod` and use `--mm-pv-id` to choose a song if the mod lists several. Official CPK conversion uses OpenSSL. `--pv-id` selects the destination PV ID in either export command. Conversion preserves supported visual script commands and uses a black background. See the [format notes](FORMAT_RESEARCH.md) for the offline checks and outstanding in-game verification.

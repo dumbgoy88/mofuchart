@@ -46,12 +46,12 @@ PV_KEY = re.compile(rb"(?im)^\s*pv_([0-9]+)\.")
 PV_ASSET = re.compile(r"(?i)(?:^|_)pv_?([0-9]+)(?=\D|$)")
 
 
-def read_dsc(data: bytes) -> list[tuple[int, tuple[int, ...]]]:
+def read_dsc(data: bytes, *, allow_console_header: bool = False) -> list[tuple[int, tuple[int, ...]]]:
     """Decode FT integer commands using the reference table."""
     if len(data) < 8 or len(data) % 4:
         raise ValueError("Invalid DSC length")
     version, = struct.unpack_from("<I", data)
-    if version not in FT_VERSIONS:
+    if version not in FT_VERSIONS and not (allow_console_header and version == 0x12020220):
         raise ValueError(f"Unsupported FT DSC version 0x{version:08x}")
     commands = []
     offset = 4

@@ -2,6 +2,7 @@
 
 import struct
 from collections import defaultdict
+from itertools import groupby
 
 from .diva_f_profile import target_type
 from .dsc_timing import target_schedule
@@ -23,31 +24,46 @@ def _target(note: Note, flight: int, hold_length: int = -1, release: int = -1) -
 
 def write_dsc(song: Song, chart: Chart) -> bytes:
     music, groups = target_schedule(song, chart)
-    end = music + round(song.duration * 1000)
-    if end * 100 >= 2**31:
+    lead = max(0, -min((event.tick + music * 100 for event in chart.pv_commands), default=0))
+    music_tick = music * 100 + lead
+    pv_end = chart.pv_end_tick if chart.pv_end_tick is not None else round(song.duration * 1000) * 100
+    end = music_tick + pv_end
+    last_pv = max((music_tick + event.tick for event in chart.pv_commands), default=end)
+    if max(end, last_pv) >= 2**31:
         raise ValueError("Song or lead-in exceeds the DIVA f timestamp range")
 
     commands = defaultdict(list)
     rounded_bpm = round(song.bpm)
     commands[0].extend((PV_BRANCH_MODE, 0, MIKU_DISP, 0, 0, CHANGE_FIELD, 1, BAR_TIME_SET, rounded_bpm, 3))
-    commands[music].extend((MOVIE_DISP, 1, MOVIE_PLAY, 1, MUSIC_PLAY))
+    commands[music_tick].extend((MOVIE_DISP, 1, MOVIE_PLAY, 1, MUSIC_PLAY))
+    for tick, events in groupby(chart.pv_commands, key=lambda event: music_tick + event.tick):
+        branch = 0
+        for event in events:
+            if event.branch != branch:
+                branch = event.branch
+                commands[tick].extend((PV_BRANCH_MODE, branch))
+            commands[tick].extend((event.opcode, *event.args))
+        if branch:
+            commands[tick].extend((PV_BRANCH_MODE, 0))
     active_flight = 240_000 // rounded_bpm
     for spawn, flight, members in groups:
+        tick = spawn * 100 + lead
         if flight != active_flight:
-            commands[spawn].extend((TARGET_FLYING_TIME, flight))
+            commands[tick].extend((TARGET_FLYING_TIME, flight))
             active_flight = flight
         for _, note in members:
             length = note.end_time - note.time if note.end_time is not None else None
             if length is None:
-                commands[spawn].extend(_target(note, flight))
+                commands[tick].extend(_target(note, flight))
             else:
-                commands[spawn].extend(_target(note, flight, length * 100))
-                commands[spawn + length].extend(_target(note, flight, release=1))
+                commands[tick].extend(_target(note, flight, length * 100))
+                commands[tick + length * 100].extend(_target(note, flight, release=1))
 
-    commands[end].extend((PV_END, END))
+    commands[end].append(PV_END)
+    commands[max(commands)].append(END)
     words = [VERSION]
     for time, events in sorted(commands.items()):
-        words.extend((TIME, time * 100))
+        words.extend((TIME, time))
         words.extend(events)
     try:
         return struct.pack(f"<{len(words)}i", *words)
