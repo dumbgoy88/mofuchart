@@ -107,7 +107,7 @@ def test_cli_package_round_trip(ph_song, tmp_path, monkeypatch, capsys):
             "-t", "2", "-c:v", "libx264", str(ph_song / "test.mp4")])
     metadata = ph_song / "song.json"
     data = json.loads(metadata.read_text())
-    data.update(video="test.mp4", video_offset=167)
+    data.update(video="test.mp4", video_offset=167, vocals=["Unknown", "Kagamine Rin"])
     metadata.write_text(json.dumps(data))
 
     t = np.arange(8 * 44100, dtype=np.float32) / 44100
@@ -121,9 +121,10 @@ def test_cli_package_round_trip(ph_song, tmp_path, monkeypatch, capsys):
     out = tmp_path / "package"
     assert main(["export", str(ph_song), "--format", "diva-f", "--pv-db", str(base), "--out", str(out)]) == 0
     assert "EXPERIMENTAL Project DIVA f (PS Vita) (PV ID 602)" in capsys.readouterr().out
-    rom = out / "MMFE21622/rom"
+    rom = out / "PCSE00326/rom_patch/rom"
     assert base.read_bytes() == original
     db = (rom / "pv_db.txt").read_bytes()
+    assert b"pv_602.performer.0.chara=RIN" in db
     assert db.startswith(original) and b"pv_602.sort_index=59\r\n" in db
     assert b"pv_602.difficulty.extreme.script_format=0x10120116\r\n" in db
     assert b"pv_602.difficulty.extreme.level=17\r\n" in db
@@ -186,3 +187,67 @@ def test_stereo_voice_cache(ph_song, tmp_path, monkeypatch):
     assert np.array_equal(analysis.cached_stereo_vocals(copy), voice)
     assert calls == [audio]
     assert len(analysis.cache_entries()) == 1
+
+
+def unlock_fixture():
+    from mofuchart.export.diva_f_unlock import UnlockTable
+
+    entry = struct.pack("<18i", 600, 0, -100, -1, -1, -1, -1, 4, 6, 0, -1, -1, -1, -1, -1, 4, 6, 0)
+    sections = ((bytes(48),), (entry,), (bytes(48),), (), (bytes(56),)) + ((),) * 11
+    return UnlockTable(sections, tuple(bool(rows) for rows in sections))
+
+
+def test_unlock_offsets_and_local_reference():
+    from mofuchart.export.diva_f_unlock import UNLOCK_PATH, UnlockTable
+
+    base = unlock_fixture()
+    original = base.serialize()
+    new = base.clone_unconditional(700).serialize()
+    assert UnlockTable.read(original) == base
+    assert len(new) == len(original) + 72
+    assert struct.unpack_from("<10I", new) == (1, 128, 2, 176, 1, 320, 0, 0, 1, 368)
+    table = UnlockTable.read(new)
+    assert table.pv_records[700][4:] == base.pv_records[600][4:]
+    assert table.sections[2:] == base.sections[2:]
+    reference = Path("dumps/mmfe_ref/rom") / UNLOCK_PATH
+    if reference.is_file():
+        data = reference.read_bytes()
+        assert UnlockTable.read(data).serialize() == data
+
+
+def test_repatch_unlock_and_install(ph_song, tmp_path, monkeypatch, capsys):
+    from mofuchart.export.diva_f_unlock import UNLOCK_PATH, UnlockTable
+
+    monkeypatch.setattr("mofuchart.export.diva_f.write_audio", lambda song, path: path.write_bytes(b"audio"))
+    monkeypatch.setattr("mofuchart.export.diva_f.write_video", lambda song, path: path.write_bytes(b"video"))
+    app = tmp_path / "PCSE00326"
+    base = app / "rom/pv_db.txt"
+    base.parent.mkdir(parents=True)
+    original = b"pv_600.song_name=Base\r\n"
+    base.write_bytes(original)
+    unlock = base.parent / UNLOCK_PATH
+    unlock.parent.mkdir()
+    unlock.write_bytes(unlock_fixture().serialize())
+    out = tmp_path / "package"
+    assert main(["export", str(ph_song), "--format", "diva-f", "--pv-db", str(base), "--out", str(out),
+                 "--layout", "repatch", "--title-id", "PCSB00450", "--unlock-record"]) == 0
+    rom = out / "PCSB00450/rom"
+    assert set(UnlockTable.read((rom / UNLOCK_PATH).read_bytes()).pv_records) == {600, 601}
+    assert b"pv_601.performer.0.chara=LEN" in (rom / "pv_db.txt").read_bytes()
+    target = app / "rom_patch/rom"
+    target.mkdir(parents=True)
+    unrelated = target / "other.bin"
+    unrelated.write_bytes(b"preserve")
+    args = ["install", str(out), "--format", "diva-f", "--app-dir", str(app)]
+    assert main(args) == 1
+    assert main([*args, "--yes"]) == 0
+    assert main([*args, "--yes"]) == 1
+    assert (target / UNLOCK_PATH).read_bytes() == (rom / UNLOCK_PATH).read_bytes()
+    assert base.read_bytes() == original
+    edited = target / "movie/pv_601.avc"
+    edited.write_bytes(b"edited")
+    assert main(["uninstall", app.name, "--format", "diva-f", "--app-dir", str(app), "--yes"]) == 0
+    assert "Preserved modified file: movie/pv_601.avc" in capsys.readouterr().out
+    assert edited.read_bytes() == b"edited"
+    assert unrelated.read_bytes() == b"preserve"
+    assert not (target / UNLOCK_PATH).exists()

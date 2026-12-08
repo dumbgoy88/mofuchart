@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .analysis import analyze, cache_entries
 from .difficulty import DIFFICULTIES
+from . import diva_f_install
 from .export import diva_f, megamix, ppd
 from .export.heartbeat import Metadata, chart_data, export_song, write_json
 from .export.ph_reader import require_local_output
@@ -87,9 +88,11 @@ def convert_export(source: Path, output: Path, args):
         if args.game_dir is not None:
             raise ValueError("--game-dir applies only to Mega Mix+")
         return diva_f.export_song(source, output, pv_db=args.pv_db, pv_id=args.pv_id,
-                                  fill_difficulties=args.fill_difficulties or "copy")
-    if getattr(args, "pv_db", None) is not None or getattr(args, "fill_difficulties", None) is not None:
-        raise ValueError("--pv-db and --fill-difficulties apply only to DIVA f")
+                                  fill_difficulties=args.fill_difficulties or "copy",
+                                  layout=args.layout or "rom-patch", title_id=args.title_id,
+                                  unlock_record=args.unlock_record)
+    if any(getattr(args, name, None) for name in ("pv_db", "fill_difficulties", "layout", "title_id", "unlock_record")):
+        raise ValueError("Vita export options apply only to DIVA f")
     if args.format == "megamix":
         return megamix.export_song(source, output, pv_id=args.pv_id, game_dir=args.game_dir)
     if args.pv_id is not None or args.game_dir is not None:
@@ -189,6 +192,9 @@ def build_parser():
     conversion.add_argument("--fill-difficulties", choices=("copy", "empty", "none"),
                             help="Fill missing DIVA f slots by copying the highest chart (default), "
                                  "using a movie-only script, or omitting the slot")
+    conversion.add_argument("--layout", choices=tuple(diva_f.TITLE_IDS), help="Vita install layout (default rom-patch)")
+    conversion.add_argument("--title-id", help="Override the Vita title ID")
+    conversion.add_argument("--unlock-record", action="store_true", help="Add a PV record to the adjacent MMFE unlock list")
     validation_parser = commands.add_parser("validate", help="Validate a generated song folder")
     validation_parser.add_argument("path", type=Path)
     evaluation = commands.add_parser("evaluate", help="Compare generated charts with official Mega Mix+ priors")
@@ -202,9 +208,10 @@ def build_parser():
     removal.add_argument("id")
     removal.add_argument("--data-dir", type=Path, help="Override the Project Heartbeat user data directory")
     for command in (installation, removal):
-        command.add_argument("--format", choices=("heartbeat", "megamix"), default="heartbeat")
+        command.add_argument("--format", choices=("heartbeat", "megamix", "diva-f"), default="heartbeat")
         command.add_argument("--game-dir", type=Path, help="Select the Mega Mix+ game directory")
-        command.add_argument("--yes", action="store_true", help="Confirm changes to the Mega Mix+ mods directory")
+        command.add_argument("--app-dir", type=Path, help="Select the DIVA f Vita app directory")
+        command.add_argument("--yes", action="store_true", help="Confirm changes to the game installation")
     cache = commands.add_parser("cache", help="Manage cached analysis")
     cache.add_argument("action", choices=("list", "clear"))
     commands.add_parser("steam", help="Find supported game installations")
@@ -261,7 +268,13 @@ def main(argv=None) -> int:
                         print(f"{name.title():<15} {data['officialness']:5.1f}/100 · {data['measurements']['onsets']} onsets"
                               + (f" · {flags}" if flags else " · no playability flags"))
             case "install":
-                if args.format == "megamix":
+                if args.app_dir is not None and args.format != "diva-f":
+                    raise ValueError("--app-dir applies only to DIVA f")
+                if args.format == "diva-f":
+                    if args.force or args.data_dir is not None or args.game_dir is not None:
+                        raise ValueError("DIVA f uses --app-dir and refuses to overwrite existing files")
+                    print(diva_f_install.install_mod(args.song_dir, args.app_dir, confirmed=args.yes))
+                elif args.format == "megamix":
                     if args.force or args.data_dir is not None:
                         raise ValueError("Mega Mix+ uses --game-dir and refuses to overwrite an installed mod")
                     target = megamix.install_mod(args.song_dir, args.game_dir, confirmed=args.yes)
@@ -271,7 +284,13 @@ def main(argv=None) -> int:
                         require_local_output(args.data_dir / "editor_songs" / args.song_dir.name)
                     print(install(args.song_dir, args.data_dir, force=args.force))
             case "uninstall":
-                if args.format == "megamix":
+                if args.app_dir is not None and args.format != "diva-f":
+                    raise ValueError("--app-dir applies only to DIVA f")
+                if args.format == "diva-f":
+                    if args.data_dir is not None or args.game_dir is not None:
+                        raise ValueError("Use --app-dir for DIVA f")
+                    preserved = diva_f_install.uninstall_mod(args.id, args.app_dir, confirmed=args.yes)
+                elif args.format == "megamix":
                     if args.data_dir is not None:
                         raise ValueError("Use --game-dir for Mega Mix+")
                     preserved = megamix.uninstall_mod(args.id, args.game_dir, confirmed=args.yes)

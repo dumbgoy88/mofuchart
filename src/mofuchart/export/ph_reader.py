@@ -69,6 +69,7 @@ class Song:
     video: Path | None = None
     audio_offset_ms: int = 0
     video_offset_ms: int = 0
+    vocals: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -323,8 +324,11 @@ def read_song(folder: Path, *, youtube_cache: Path | None = None) -> Song:
                 "time": offset, "bpm": bpm,
                 "time_signature": {"numerator": meter, "denominator": 1 if meter == 1 else 4},
             }),)
+    vocals = data.get("vocals", [])
+    if not isinstance(vocals, list) or any(not isinstance(name, str) for name in vocals):
+        vocals = []
     return Song(title, artist, creator, bpm, audio, duration, preview, tempos,
-                tuple(chart for chart, _ in ordered), video, audio_offset, video_offset)
+                tuple(chart for chart, _ in ordered), video, audio_offset, video_offset, tuple(vocals))
 
 
 def require_local_output(path: Path, game_dir: Path | None = None) -> None:

@@ -1,14 +1,22 @@
-"""Build an experimental MMFE21622 override from a local Project Heartbeat song."""
+"""Build an experimental DIVA f Vita override."""
 
 import re
 from pathlib import Path
 
 from .diva_f_dsc import write_dsc
+from .diva_f_layout import TITLE_IDS
 from .diva_f_media import write_audio, write_video
 from .diva_f_profile import fill_charts
+from .diva_f_unlock import UNLOCK_PATH, UnlockTable
 from .ph_reader import Chart, ExportResult, Song, read_song, single_line, staged_output
 
-TITLE_ID = "MMFE21622"
+CHARACTERS = {
+    "rin": "RIN", "kagamine rin": "RIN", "鏡音リン": "RIN",
+    "len": "LEN", "kagamine len": "LEN", "鏡音レン": "LEN",
+    "miku": "MIK", "hatsune miku": "MIK", "初音ミク": "MIK",
+    "luka": "LUK", "megurine luka": "LUK", "巡音ルカ": "LUK",
+    "meiko": "MEI", "kaito": "KAI",
+}
 SCRIPT_FORMAT = "0x10120116"
 MIN_PV_ID, MAX_PV_ID = 600, 999
 PV_KEY = re.compile(r"(?im)^pv_(\d+)\.")
@@ -16,8 +24,9 @@ PV_ASSET = re.compile(r"(?i)(?:^|[^a-z0-9])pv_?(\d{3})(?=\D|$)")
 SORT_INDEX = re.compile(r"(?m)^pv_\d+\.sort_index=(\d+)\r?$")
 
 
-def _choose_id(database: str, rom: Path, requested: int | None) -> int:
+def _choose_id(database: str, rom: Path, requested: int | None, reserved=()) -> int:
     ids = {int(value) for value in PV_KEY.findall(database) + PV_ASSET.findall(database)}
+    ids.update(reserved)
     for folder in ("script", "sound", "movie", "2d", "pv_expression"):
         for file in (rom / folder).rglob("*"):
             ids.update(map(int, PV_ASSET.findall(file.name)))
@@ -36,12 +45,14 @@ def _choose_id(database: str, rom: Path, requested: int | None) -> int:
 def _entry(song: Song, charts: tuple[Chart, ...], pv_id: int, sort_index: int) -> bytes:
     stem = f"pv_{pv_id:03}"
     title = single_line(song.title)
+    vocals = (" ".join(name.casefold().split()) for name in song.vocals)
+    chara = next((CHARACTERS[name] for name in vocals if name in CHARACTERS), "LEN")
     values = {
         "bpm": round(song.bpm),
         "date": 20101125,
         "motion.01": "CMN_POSE_DEFAULT_T",
         "movie_file_name": f"rom/movie/{stem}.avc",
-        "performer.0.chara": "LEN",
+        "performer.0.chara": chara,
         "performer.0.pv_costume": 1,
         "performer.0.type": "VOCAL",
         "performer.num": 1,
@@ -63,24 +74,35 @@ def _entry(song: Song, charts: tuple[Chart, ...], pv_id: int, sort_index: int) -
     return "".join(f"{stem}.{key}={value}\r\n" for key, value in sorted(values.items())).encode("utf-8")
 
 
-def export_song(
-    source: Path, output: Path, *, pv_db: Path, pv_id: int | None = None, fill_difficulties: str = "copy",
+def export_song(source: Path, output: Path, **options) -> ExportResult:
+    return export_model(read_song(source), output, **options)
+
+
+def export_model(
+    song: Song, output: Path, *, pv_db: Path, pv_id: int | None = None, fill_difficulties: str = "copy",
+    layout: str = "rom-patch", title_id: str | None = None, unlock_record: bool = False,
 ) -> ExportResult:
+    if layout not in TITLE_IDS:
+        raise ValueError(f"Unsupported DIVA f install layout {layout!r}")
+    title_id = TITLE_IDS[layout] if title_id is None else title_id
+    if not re.fullmatch(r"[A-Z]{4}[0-9]{5}", title_id):
+        raise ValueError("Expected a Vita title ID such as PCSE00326")
+    table = UnlockTable.read((pv_db.parent / UNLOCK_PATH).read_bytes()) if unlock_record else None
     original = pv_db.read_bytes()
     database = original.decode("utf-8-sig")
     if not PV_KEY.search(database):
         raise ValueError(f"No PV entries found in {pv_db}")
-    pv_id = _choose_id(database, pv_db.parent, pv_id)
+    pv_id = _choose_id(database, pv_db.parent, pv_id, table.pv_records if table else ())
     sort_index = max(map(int, SORT_INDEX.findall(database)), default=-1) + 1
-    song = read_song(source)
     charts, warnings = fill_charts(song.charts, fill_difficulties)
     if song.video is None:
-        warnings.append("No PH video was found, so the background is black")
+        warnings.append("No source video was found, so the background is black")
     if any(note.hold for chart in song.charts for note in chart.notes):
-        warnings.append("PH arcade holds without an authored release were converted to taps")
+        warnings.append("Arcade holds without an authored release were converted to taps")
     stem = f"pv_{pv_id:03}"
     with staged_output(output) as stage:
-        rom = stage / TITLE_ID / "rom"
+        app = stage / title_id
+        rom = (app / "rom_patch" if layout == "rom-patch" else app) / "rom"
         scripts = rom / "script" / f"pv{pv_id:03}"
         scripts.mkdir(parents=True)
         audio = rom / "sound/song" / f"{stem}.ogg"
@@ -89,8 +111,12 @@ def export_song(
         movie.parent.mkdir(parents=True)
         separator = b"" if original.endswith(b"\n") else b"\r\n"
         (rom / "pv_db.txt").write_bytes(original + separator + _entry(song, charts, pv_id, sort_index))
+        if table is not None:
+            unlock = rom / UNLOCK_PATH
+            unlock.parent.mkdir()
+            unlock.write_bytes(table.clone_unconditional(pv_id).serialize())
         for chart in charts:
             (scripts / f"{stem}_{chart.name}.dsc").write_bytes(write_dsc(song, chart))
         write_audio(song, audio)
         write_video(song, movie)
-    return ExportResult(output / TITLE_ID, tuple(warnings), pv_id)
+    return ExportResult(output / title_id, tuple(warnings), pv_id)
