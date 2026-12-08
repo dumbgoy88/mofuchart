@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .analysis import analyze, cache_entries
 from .difficulty import DIFFICULTIES
-from .export import megamix, ppd
+from .export import diva_f, megamix, ppd
 from .export.heartbeat import Metadata, chart_data, export_song, write_json
 from .export.ph_reader import require_local_output
 from .evaluate import evaluate_folder
@@ -76,11 +76,20 @@ def generate_options(parser):
 
 
 def megamix_export_options(parser):
-    parser.add_argument("--pv-id", type=int, help="Override the automatically selected Mega Mix+ PV ID")
+    parser.add_argument("--pv-id", type=int, help="Override the automatically selected PV ID")
     parser.add_argument("--game-dir", type=Path, help="Select a Mega Mix+ installation for the read-only ID scan")
 
 
 def convert_export(source: Path, output: Path, args):
+    if args.format == "diva-f":
+        if args.pv_db is None:
+            raise ValueError("--pv-db is required for DIVA f")
+        if args.game_dir is not None:
+            raise ValueError("--game-dir applies only to Mega Mix+")
+        return diva_f.export_song(source, output, pv_db=args.pv_db, pv_id=args.pv_id,
+                                  fill_difficulties=args.fill_difficulties or "copy")
+    if getattr(args, "pv_db", None) is not None or getattr(args, "fill_difficulties", None) is not None:
+        raise ValueError("--pv-db and --fill-difficulties apply only to DIVA f")
     if args.format == "megamix":
         return megamix.export_song(source, output, pv_id=args.pv_id, game_dir=args.game_dir)
     if args.pv_id is not None or args.game_dir is not None:
@@ -89,7 +98,7 @@ def convert_export(source: Path, output: Path, args):
 
 
 def announce_export(result, format_name: str) -> None:
-    label = "Mega Mix+" if format_name == "megamix" else "PPD"
+    label = {"megamix": "Mega Mix+", "ppd": "PPD", "diva-f": "Project DIVA f (PS Vita)"}[format_name]
     suffix = f" (PV ID {result.pv_id})" if result.pv_id is not None else ""
     print(f"EXPERIMENTAL {label}{suffix}: {result.path}")
     for warning in result.warnings:
@@ -173,9 +182,13 @@ def build_parser():
     generate_options(batch)
     conversion = commands.add_parser("export", help="Convert a local PH song to an EXPERIMENTAL format")
     conversion.add_argument("song_dir", type=Path)
-    conversion.add_argument("--format", choices=EXPERIMENTAL_FORMATS, required=True)
+    conversion.add_argument("--format", choices=(*EXPERIMENTAL_FORMATS, "diva-f"), required=True)
     conversion.add_argument("--out", type=Path, required=True)
     megamix_export_options(conversion)
+    conversion.add_argument("--pv-db", type=Path, help="Base MMFE rom/pv_db.txt required by DIVA f")
+    conversion.add_argument("--fill-difficulties", choices=("copy", "empty", "none"),
+                            help="Fill missing DIVA f slots by copying the highest chart (default), "
+                                 "using a movie-only script, or omitting the slot")
     validation_parser = commands.add_parser("validate", help="Validate a generated song folder")
     validation_parser.add_argument("path", type=Path)
     evaluation = commands.add_parser("evaluate", help="Compare generated charts with official Mega Mix+ priors")

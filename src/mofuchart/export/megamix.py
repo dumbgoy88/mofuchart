@@ -5,7 +5,6 @@ import re
 import shutil
 import struct
 import tomllib
-from bisect import bisect_right
 from collections import Counter
 from itertools import groupby
 from pathlib import Path
@@ -15,8 +14,9 @@ import soundfile as sf
 from ..audio import ffmpeg
 from ..install import MANIFEST, OWNER, checksum, install_lock
 from ..steam import detect_installs
+from .dsc_timing import target_schedule
 from .ph_reader import (
-    MEGAMIX_GAME, Chart, ExportResult, Song, Tempo, audio_offset_filter, read_song, require_local_output,
+    MEGAMIX_GAME, Chart, ExportResult, Song, audio_offset_filter, read_song, require_local_output,
     single_line, staged_output,
 )
 
@@ -74,18 +74,7 @@ def read_dsc(data: bytes) -> list[tuple[int, tuple[int, ...]]]:
 
 def write_dsc(song: Song, chart: Chart) -> bytes:
     """Serialize song-relative PH hits as FT appearance timestamps and TARGETs."""
-    base = Tempo(0, song.bpm)
-    tempo_times = [tempo.time for tempo in song.tempos]
-    groups = []
-    for hit, group in groupby(enumerate(chart.notes), key=lambda item: item[1].time):
-        members = list(group)
-        tempo_index = bisect_right(tempo_times, hit) - 1
-        tempo = song.tempos[tempo_index] if tempo_index >= 0 else base
-        manual = [note.flight_ms for _, note in members if note.flight_ms is not None]
-        preferred = min(manual, default=tempo.flight_ms)
-        groups.append((hit, preferred, members))
-
-    music = max(0, groups[0][1] - groups[0][0]) if groups else 0
+    music, groups = target_schedule(song, chart)
     end = music + round(song.duration * 1000)
     if end * 100 >= 2**31:
         raise ValueError("Song or lead-in exceeds the FT timestamp range")
@@ -101,11 +90,8 @@ def write_dsc(song: Song, chart: Chart) -> bytes:
             current_time = time
 
     music_started = False
-    last_spawn = -1
-    for hit, preferred, members in groups:
-        # Keep consecutive spawn groups distinct when a flight change would reverse their order.
-        spawn = max(last_spawn + 1, hit + music - preferred)
-        flight = hit + music - spawn
+    for spawn, flight, members in groups:
+        hit = members[0][1].time
         if not music_started and spawn >= music:
             at(music)
             words.append(MUSIC_PLAY)
@@ -130,7 +116,6 @@ def write_dsc(song: Song, chart: Chart) -> bytes:
                 round(((note.angle + 270) % 360 - 180) * 1000),
                 round(note.distance * 250), round(note.amplitude), round(note.frequency),
             ))
-        last_spawn = spawn
     if not music_started:
         at(music)
         words.append(MUSIC_PLAY)
