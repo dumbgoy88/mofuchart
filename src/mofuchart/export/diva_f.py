@@ -22,7 +22,7 @@ SCRIPT_FORMAT = "0x10120116"
 MIN_PV_ID, MAX_PV_ID = 600, 999
 PV_KEY = re.compile(r"(?im)^pv_(\d+)\.")
 PV_ASSET = re.compile(r"(?i)(?:^|[^a-z0-9])pv_?(\d{3})(?=\D|$)")
-SORT_INDEX = re.compile(r"(?m)^pv_\d+\.sort_index=(\d+)\r?$")
+SORT_INDEX = re.compile(r"(?im)^[ \t]*pv_\d+\.sort_index=[ \t]*([0-9]+)[ \t]*\r?$")
 
 
 def _choose_id(database: str, rom: Path, requested: int | None, reserved=()) -> int:

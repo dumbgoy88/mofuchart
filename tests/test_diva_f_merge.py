@@ -13,7 +13,7 @@ def write(folder, path, data):
     return target
 
 
-def package(root, pv_id, name, *, original, table, extras=()):
+def package(root, pv_id, name, *, original, table, extras=(), sort_index=None):
     rom = root / "PCSE00326/rom_patch/rom"
     stem = f"pv_{pv_id:03}"
     files = {
@@ -22,6 +22,8 @@ def package(root, pv_id, name, *, original, table, extras=()):
         "movie_file_name": f"movie/{stem}.avc",
     }
     db = original + f"{stem}.song_name={name}\r\n".encode()
+    if sort_index is not None:
+        db += f"{stem}.sort_index={sort_index}\r\n".encode()
     for key, value in files.items():
         write(rom, value, name.encode())
         db += f"{stem}.{key}=rom/{value}\r\n".encode()
@@ -33,17 +35,17 @@ def package(root, pv_id, name, *, original, table, extras=()):
 
 
 def test_merge_renumbers_packages_and_unlocks(tmp_path, capsys):
-    original = b"pv_600.song_name=Base\r\n"
+    original = b"pv_600.song_name=Base\r\npv_600.sort_index=99\r\n"
     table = unlock_fixture()
     base = write(tmp_path / "base/rom", "pv_db.txt", original)
     write(base.parent, UNLOCK_PATH, table.serialize())
     field_base = b"# Base fields\r\npv_600.field.01.stage=STGNS_BASE\r\n"
     write(base.parent, "pv_field.txt", field_base)
-    a = package(tmp_path / "a", 601, "A", original=original, table=table,
+    a = package(tmp_path / "a", 601, "A", original=original, table=table, sort_index=100,
                 extras=[("pv_field.txt", field_base + b"pv_601.field.01.stage=STGNS_A\r\n")])
-    b = package(tmp_path / "b", 601, "B", original=original, table=table,
+    b = package(tmp_path / "b", 601, "B", original=original, table=table, sort_index=100,
                 extras=[("pv_field.txt", b"pv_601.field.01.stage=STGNS_B\r\n")])
-    c = package(tmp_path / "c", 602, "C", original=original, table=table)
+    c = package(tmp_path / "c", 602, "C", original=original, table=table, sort_index=101)
     asset = tmp_path / "asset/rom_patch"
     write(asset, "rom/2d/example.bin", b"simple")
     out = tmp_path / "merged"
@@ -56,6 +58,9 @@ def test_merge_renumbers_packages_and_unlocks(tmp_path, capsys):
     merged = out / "rom_patch/rom"
     db = (merged / "pv_db.txt").read_bytes()
     assert db.startswith(original) and db.count(original) == 1
+    assert b"pv_601.sort_index=100\r\n" in db
+    assert b"pv_602.sort_index=101\r\n" in db
+    assert b"pv_603.sort_index=102\r\n" in db
     assert b"pv_603.difficulty.extreme.script_file_name=rom/script/pv603/pv_603_extreme.dsc" in db
     assert b"pv_603.movie_file_name=rom/movie/pv_603.avc" in db
     assert b"pv_603.song_file_name=rom/sound/song/pv_603.ogg" in db

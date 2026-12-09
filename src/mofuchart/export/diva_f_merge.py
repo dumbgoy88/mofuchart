@@ -5,7 +5,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .diva_f import PV_ASSET, _choose_id, append_pv_entries
+from .diva_f import PV_ASSET, SORT_INDEX, _choose_id, append_pv_entries
 from .diva_f_layout import OVERRIDE, package_rom, relative_path, rom_files
 from .diva_f_pv import PV_FIELD_PATH
 from .diva_f_unlock import PV_SECTION, UNLOCK_PATH, UnlockTable, with_id
@@ -76,6 +76,22 @@ def _merge_unlock(base: UnlockTable, incoming: UnlockTable) -> dict[int, bytes]:
     if any(current.get(pv_id) != row for pv_id, row in previous.items()):
         raise ValueError("Override changes a base PV unlock record")
     return {pv_id: row for pv_id, row in current.items() if pv_id not in previous}
+
+
+def _assign_sort_indexes(base_text: str, entries: dict[int, dict[str, str]]) -> None:
+    occupied = set(map(int, SORT_INDEX.findall(base_text)))
+    pending = []
+    for fields in entries.values():
+        requested = fields.get("sort_index", "").strip()
+        if re.fullmatch(r"[0-9]+", requested) and int(requested) not in occupied:
+            occupied.add(int(requested))
+        else:
+            pending.append(fields)
+
+    # Keep input ordering for conflicts, without taking any other entry's preferred index.
+    next_index = max(occupied, default=-1) + 1
+    for index, fields in enumerate(pending, next_index):
+        fields["sort_index"] = str(index)
 
 
 def merge_packages(
@@ -175,6 +191,7 @@ def merge_packages(
             allocated[canonical] = relative
             merged_files[relative] = source
 
+    _assign_sort_indexes(base_text, merged_entries)
     with staged_output(output) as stage:
         rom = stage / OVERRIDE
         rom.mkdir(parents=True)
