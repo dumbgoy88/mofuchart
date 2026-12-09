@@ -7,7 +7,8 @@ Starts the virtual pad and headless Vita3K, recognises screens by comparing
 screenshots with reference images (kept outside Git, default
 /mnt/G/mofuchart/vita3k_refs), walks the menus from the attract movie to the
 first song of the Rhythm Game list, then saves gameplay screenshots.
-Reference names: title, newload, savelist, loadconfirm, home, play, select, playthis.
+Reference names: title, newload, savelist, loadconfirm, loadcomplete, home, play, select,
+playthis, prestart.
 """
 
 import argparse
@@ -101,13 +102,23 @@ def main():
             send("A; WAIT 5000")
         elif name == "select":
             for _ in range(args.difficulty):
-                send("RB; WAIT 1000")
+                send("RB 250; WAIT 1000")
             shot("select")
-            send("A; WAIT 3000")
-            shot("playthis")
-            send("A; WAIT 8000")
-            shot("prestart")
-            send("A")
+
+            def advance(current, nxt, tries=10, settle=60):
+                """Press Cross until the screen leaves `current`, then wait for `nxt`."""
+                for _ in range(tries):
+                    send("A 250; WAIT 2000")
+                    if state()[0] != current:
+                        break
+                limit = time.time() + settle
+                while nxt and state()[0] != nxt and time.time() < limit:
+                    time.sleep(1)
+
+            advance("select", "playthis")
+            advance("playthis", "prestart")  # the song loads behind a NOW LOADING screen
+            time.sleep(3)
+            advance("prestart", None)
             for k in range(1, args.shots + 1):
                 time.sleep(args.interval)
                 shot(f"play_{k:02d}")

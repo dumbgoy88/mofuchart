@@ -212,7 +212,7 @@ def test_cli_converts_stock_edit_pv(tmp_path, monkeypatch, capsys):
         assert [args for op, args in commands if op == 4] == [(0, 1)]
         assert [args for op, args in commands if op == 24] == [(1, -1)]
         assert [args for op, args in commands if op == 26] == [(31, 1), (31, 3)]
-        assert [args for op, args in commands if op == 31] == [(0,) * 21]
+        assert [args for op, args in commands if op == 31] == [(0, 0, -5000, 0, 0, -5000, *([0] * 5), -5000, 0, 0, -5000, *([0] * 6))]
         assert not any(op in (67, 68, 84) for op, _ in commands)
     assert scripts["easy"] == scripts["extreme"] == scripts["hard"]
     warnings = capsys.readouterr().err

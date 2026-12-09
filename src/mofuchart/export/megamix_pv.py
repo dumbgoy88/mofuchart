@@ -13,6 +13,9 @@ DEFAULT_STAGE = "STGNS224"
 # DIVA f loads every distinct stage in a PV's field bank when the PV starts. In Vita3K,
 # 24.7 MB of Edit stage FARCs played, 32 MB exhausted memory (FORMAT_RESEARCH.md).
 STAGE_BUDGET_BYTES = 24 * 1024 * 1024
+# Mega Mix+ Edit PV cameras aim at y=6000 for the performer; DIVA f's MOVE_CAMERA is
+# absolute. Lowering eye and interest points by 5 m framed PV 401 in Vita3K.
+EDIT_CAMERA_Y_OFFSET = -5000
 MOTION_ALIASES = {
     "CMN_MCA00_50_51": "CMN_EDT_PSP01_50_41",
     "CMN_MCA00_50_53": "CMN_EDT_PSP01_50_42",
@@ -249,6 +252,11 @@ def build_stock_pv(
                     warnings.add(f"{report.chart.name.title()} motion slot {args[1]} → {slot_zero}")
                     motion_indices[args[1]] = motion_indices[0]
                 args = (args[0], motion_indices[args[1]], *args[2:])
+            elif op == 31:
+                args = list(args)
+                for y in (2, 5, 11, 14):  # eye and interest heights at the start and end of the move
+                    args[y] += EDIT_CAMERA_Y_OFFSET
+                args = tuple(args)
             elif op == 24 and args[0] > 0 and args[0] not in lyric_ids:
                 converted[STOCK_PV_COMMANDS[op]] -= 1
                 dropped[STOCK_PV_COMMANDS[op]] += 1
