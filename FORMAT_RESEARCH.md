@@ -222,3 +222,22 @@ Start each run with `samba-at-600` from this probe directory and the original Sa
 2. `normal-sprite-stages` fills the four missing stage keys. If it fails, compare `normal-one-stage`, which uses starter PV 607's `STGNS209` across all eleven fields.
 3. `normal-motion-bank` retains only motion slots 0–17 in PV 600. Use this probe only in Normal since other difficulties refer to removed slots.
 4. `normal-bpm150` changes the PV 600 BPM and the Normal DSC's initial bar tempo to 150, preserving clock, target and flight words.
+
+#### Headless Vita3K bisection (2026-12-09)
+
+Run with `tools/vita3k/` (headless gamescope, virtual pad). Each variant was installed over the PV 600 slot in `rom_patch/rom` with sorted CRLF databases. The attract-mode demo plays PV 600's Normal script about 190 s after boot, so it doubles as an unattended crash test. A crash shows as hundreds of thousands of `invalid_access` writes at low addresses after the stage FARCs load, then Vita3K exits.
+
+| Variant (Samba metadata at PV 600 unless noted) | Result |
+| --- | --- |
+| Mousou's own metadata and banks, Samba audio, Samba notes-only Easy DSC | All 604 targets spawn at the expected positions and the song runs until it fails for lack of input. **The target stream is valid.** |
+| All 38 motion slots set to `CMN_MRA00_13_01`, original 7 stages + 4 sprite fields | Crash |
+| Same, sprite fields replaced by `STGNS224` | Crash |
+| Same, notes-only Normal DSC | Crash, before the script loads |
+| One stage (`STGNS017`, 5.9 MB) in all 11 fields | No errors |
+| `STGNS277/278/286` only (42.7 MB of stage FARCs) | 411,640 invalid writes |
+| `STGNS286` only (17.3 MB) | No errors |
+| `STGNS286` + `STGNS277` (32.0 MB) | 108,203 invalid writes |
+| `STGNS017/208/209/224` (24.7 MB) | No errors |
+| **Real `CMN_EDT_PSP01` motion bank, full Samba Normal DSC, stages limited to 017/208/209/224** | No errors; the stage renders and the scripted camera moves |
+
+Conclusion: the game loads every distinct stage in a PV's field bank when the PV starts, and the Edit-stage (`STGNS`) set here exhausts memory somewhere between about 25 and 32 MB of stage FARCs. Large MMFE banks (PV 631, 202 MB across 18 `STGPV` stages) don't hit this, so the limit is likely on what is resident at once rather than on FARC bytes, and FARC size is only a proxy. The Edit Mode motions, sprite backgrounds, `SET_PLAYDATA` pattern, 300 BPM and Japanese metadata were all cleared as causes. The converter needs a stage budget: keep the most-used stages within about 24 MB of FARCs and remap the rest to kept stages. Miku was not seen in the 20 s of demo frames (the camera stayed on buildings and sky); performer visibility and camera framing still need a full playthrough.

@@ -1,0 +1,120 @@
+"""Drive DIVA f in headless Vita3K to the first song and capture gameplay.
+
+Usage:
+  python3 tools/vita3k/drive.py OUTDIR [--difficulty N] [--shots N] [--refs DIR]
+
+Starts the virtual pad and headless Vita3K, recognises screens by comparing
+screenshots with reference images (kept outside Git, default
+/mnt/G/mofuchart/vita3k_refs), walks the menus from the attract movie to the
+first song of the Rhythm Game list, then saves gameplay screenshots.
+Reference names: title, newload, savelist, loadconfirm, home, play, select, playthis.
+"""
+
+import argparse
+import glob
+import os
+import subprocess
+import sys
+import time
+
+from PIL import Image, ImageChops, ImageStat
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def signature(path):
+    return Image.open(path).convert("L").resize((96, 54))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out")
+    ap.add_argument("--difficulty", type=int, default=0, help="RB presses from Easy")
+    ap.add_argument("--shots", type=int, default=16)
+    ap.add_argument("--interval", type=float, default=2.0)
+    ap.add_argument("--refs", default="/mnt/G/mofuchart/vita3k_refs")
+    args = ap.parse_args()
+    out = args.out
+    os.makedirs(out, exist_ok=True)
+    refs = {os.path.basename(p)[:-4]: signature(p) for p in glob.glob(args.refs + "/*.png")}
+    fifo = os.path.join(out, "pad.fifo")
+
+    for pattern in ("gamescope --backend headless", "vpad.py"):
+        subprocess.run(["pkill", "-f", pattern])
+    time.sleep(2)
+    subprocess.Popen([sys.executable, os.path.join(HERE, "vpad.py"), fifo],
+                     stdout=open(os.path.join(out, "vpad.log"), "w"), stderr=subprocess.STDOUT)
+    time.sleep(2)
+    subprocess.Popen([os.path.join(HERE, "run_headless.sh"), os.path.join(out, "vita3k.log")])
+
+    done = fifo + ".done"
+
+    def batches():
+        try:
+            return int(open(done).read() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    def send(cmd):
+        before = batches()
+        with open(fifo, "w") as f:
+            f.write(cmd + "\n")
+        limit = time.time() + 60
+        while batches() <= before and time.time() < limit:  # vpad acknowledges each batch
+            time.sleep(0.1)
+
+    counter = [0]
+
+    def shot(name=None):
+        counter[0] += 1
+        path = os.path.join(out, name or f"nav_{counter[0]:03d}") + ".png"
+        subprocess.run([os.path.join(HERE, "shot.sh"), path])
+        return path
+
+    def state():
+        path = shot()
+        if not os.path.exists(path):
+            return None, path, 999
+        sig = signature(path)
+        best = min(refs.items(), key=lambda kv: ImageStat.Stat(ImageChops.difference(sig, kv[1])).mean[0])
+        score = ImageStat.Stat(ImageChops.difference(sig, best[1])).mean[0]
+        return (best[0] if score < 25 else None), path, score
+
+    deadline = time.time() + 420
+    time.sleep(40)
+    confirmed = False
+    while time.time() < deadline:
+        name, path, score = state()
+        print(f"{time.strftime('%X')} state={name} {os.path.basename(path)} {score:.1f}", flush=True)
+        if name is None:
+            send("START; WAIT 2500")
+        elif name in ("title", "newload"):
+            send("A; WAIT 3000")
+        elif name == "savelist":
+            send("A 300; WAIT 2500")
+        elif name == "loadconfirm":
+            # confirm and complete dialogs look alike: Yes first, then OK
+            send("SRIGHT 600; WAIT 800; A 300; WAIT 5000" if not confirmed else "SDOWN 300; WAIT 500; A 500; WAIT 6000")
+            confirmed = True
+        elif name in ("home", "play"):
+            send("A; WAIT 5000")
+        elif name == "select":
+            for _ in range(args.difficulty):
+                send("RB; WAIT 1000")
+            shot("select")
+            send("A; WAIT 3000")
+            shot("playthis")
+            send("A; WAIT 8000")
+            shot("prestart")
+            send("A")
+            for k in range(1, args.shots + 1):
+                time.sleep(args.interval)
+                shot(f"play_{k:02d}")
+            print("done", flush=True)
+            return 0
+    print("timeout", flush=True)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -10,6 +10,7 @@ H={'SRIGHT':(e.ABS_X,32767),'SLEFT':(e.ABS_X,-32768),'SUP':(e.ABS_Y,-32768),'SDO
 fifo=sys.argv[1]
 if not os.path.exists(fifo): os.mkfifo(fifo)
 print('ready',flush=True)
+batches=0
 while True:
     with open(fifo) as f:
         for line in f:
@@ -22,3 +23,5 @@ while True:
                 if k in B: ui.write(e.EV_KEY,B[k],1); ui.syn(); time.sleep(ms/1000); ui.write(e.EV_KEY,B[k],0); ui.syn()
                 elif k in H: a,v=H[k]; ui.write(e.EV_ABS,a,v); ui.syn(); time.sleep(ms/1000); ui.write(e.EV_ABS,a,0); ui.syn()
                 time.sleep(0.3)
+    batches+=1
+    with open(fifo+'.done','w') as d: d.write(str(batches))
