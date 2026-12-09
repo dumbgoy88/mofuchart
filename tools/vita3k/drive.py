@@ -39,7 +39,7 @@ def main():
     refs = {os.path.basename(p)[:-4]: signature(p) for p in glob.glob(args.refs + "/*.png")}
     fifo = os.path.join(out, "pad.fifo")
 
-    for pattern in ("gamescope --backend headless", "vpad.py"):
+    for pattern in ("gamescope --backend headless", "pad.py"):
         subprocess.run(["pkill", "-f", pattern])
     time.sleep(2)
     subprocess.Popen([sys.executable, os.path.join(HERE, "vpad.py"), fifo],
@@ -92,10 +92,11 @@ def main():
             send("A; WAIT 3000")
         elif name == "savelist":
             send("A 300; WAIT 2500")
-        elif name == "loadconfirm":
-            # confirm and complete dialogs look alike: Yes first, then OK
-            send("SRIGHT 600; WAIT 800; A 300; WAIT 5000" if not confirmed else "SDOWN 300; WAIT 500; A 500; WAIT 6000")
+        elif name == "loadconfirm" and not confirmed:
+            send("SRIGHT 600; WAIT 800; A 300; WAIT 5000")  # dialogs ignore the D-pad
             confirmed = True
+        elif name in ("loadconfirm", "loadcomplete"):
+            send("SDOWN 300; WAIT 500; A 500; WAIT 6000")
         elif name in ("home", "play"):
             send("A; WAIT 5000")
         elif name == "select":

@@ -10,6 +10,9 @@ from .ft_dsc import FTChart, STOCK_PV_COMMANDS
 
 DEFAULT_MOTION = "CMN_MRA00_13_01"
 DEFAULT_STAGE = "STGNS224"
+# DIVA f loads every distinct stage in a PV's field bank when the PV starts. In Vita3K,
+# 24.7 MB of Edit stage FARCs played, 32 MB exhausted memory (FORMAT_RESEARCH.md).
+STAGE_BUDGET_BYTES = 24 * 1024 * 1024
 MOTION_ALIASES = {
     "CMN_MCA00_50_51": "CMN_EDT_PSP01_50_41",
     "CMN_MCA00_50_53": "CMN_EDT_PSP01_50_42",
@@ -38,6 +41,10 @@ def _archive_names(folder: Path) -> set[str]:
     return {path.name.casefold() for path in folder.rglob("*") if path.is_file()}
 
 
+def _archive_sizes(folder: Path) -> dict[str, int]:
+    return {path.name.casefold(): path.stat().st_size for path in folder.rglob("*") if path.is_file()}
+
+
 def _motions(rom: Path) -> set[str]:
     archive = (rom / "rob/mot_db.farc").read_bytes()
     if not archive.startswith(b"FArc") or archive[12:23] != b"mot_db.bin\0":
@@ -56,22 +63,23 @@ def _motions(rom: Path) -> set[str]:
     return names
 
 
-def _stages(rom: Path) -> set[str]:
+def _stages(rom: Path) -> dict[str, int]:
+    """Map each loadable stage name to the byte size of its object archive."""
     obj = (rom / "objset/obj_db.bin").read_bytes()
     count, _, start = struct.unpack_from("<3I", obj)
-    archives = _archive_names(rom / "objset")
-    object_ids = set()
+    archives = _archive_sizes(rom / "objset")
+    object_sizes = {}
     for index in range(count):
         _, obj_id, _, _, archive_offset = struct.unpack_from("<5I", obj, start + 36 * index)
-        if archive_offset and _string(obj, archive_offset).casefold() in archives:
-            object_ids.add(obj_id)
+        if archive_offset and (name := _string(obj, archive_offset).casefold()) in archives:
+            object_sizes[obj_id] = archives[name]
     data = (rom / "stage_data.bin").read_bytes()
     count, start = struct.unpack_from("<2I", data)
-    names = set()
+    names = {}
     for index in range(count):
         offset, _, obj_id = struct.unpack_from("<3I", data, start + 108 * index)
-        if obj_id in object_ids:
-            names.add(_string(data, offset))
+        if obj_id in object_sizes:
+            names[_string(data, offset)] = object_sizes[obj_id]
     return names
 
 
@@ -90,7 +98,7 @@ def _sprites(rom: Path) -> set[str]:
 @dataclass(frozen=True)
 class StockAssets:
     motions: set[str]
-    stages: set[str]
+    stages: dict[str, int]
     sprites: set[str]
 
     @classmethod
@@ -120,8 +128,53 @@ def _mapped(source: str, candidate: str, fallback: str, available: set[str]) -> 
     raise ValueError(f"Could not resolve {source!r} or fallback {fallback!r} in the loose Vita ROM")
 
 
+def stage_screen_time(reports: list[FTChart], scenes: list[dict[str, str]]) -> dict[str, int]:
+    """Sum the ticks each stage is shown across all charts' field switches."""
+    usage: dict[str, int] = {}
+    for report in reports:
+        events = report.chart.pv_commands
+        end = max((event.tick for event in events), default=0)
+        switches = [(event.tick, event.args[0]) for event in events if event.opcode == 14 and event.args[0] > 0]
+        for (tick, field), following in zip(switches, [*switches[1:], (end, 0)]):
+            stage = scenes[field - 1].get("stage")
+            if stage:
+                usage[stage] = usage.get(stage, 0) + max(1, following[0] - tick)
+    return usage
+
+
+def budget_stages(
+    scenes: list[dict[str, str]], usage: dict[str, int], sizes: dict[str, int], budget: int,
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Keep the most-shown stages within the budget and move other fields onto them."""
+    order = {}
+    for scene in scenes:
+        if scene.get("stage"):
+            order.setdefault(scene["stage"], len(order))
+    ranked = sorted(order, key=lambda name: (-usage.get(name, 0), order[name]))
+    kept, total = [], 0
+    for name in ranked:
+        if not kept or total + sizes.get(name, 0) <= budget:
+            kept.append(name)
+            total += sizes.get(name, 0)
+    warnings = []
+    fallback = kept[0] if kept else DEFAULT_STAGE
+    result = []
+    for scene in scenes:
+        scene = dict(scene)
+        if scene.get("stage") and scene["stage"] not in kept:
+            warnings.append(f"Stage {scene['stage']} → {fallback} (stage memory budget)")
+            scene["stage"] = fallback
+        elif "spr_set_back" in scene and not scene.get("stage"):
+            scene["stage"] = fallback
+        result.append(scene)
+    if len(kept) < len(ranked):
+        warnings.append(f"Kept stages {', '.join(kept)} ({total / 1e6:.1f} MB of {budget / 1e6:.1f} MB)")
+    return result, warnings
+
+
 def build_stock_pv(
     fields: dict[str, str], charts: list[tuple[FTChart, str]], assets: StockAssets,
+    *, stage_budget: int = STAGE_BUDGET_BYTES,
 ) -> tuple[StockPV, list[FTChart], list[str]]:
     """Flatten difficulty-specific banks and translate each script's indices."""
     warnings = set()
@@ -206,4 +259,7 @@ def build_stock_pv(
         reports.append(replace(report, chart=replace(report.chart, pv_commands=tuple(events)),
                                converted=+converted, dropped=dropped))
 
+    scenes, budget_warnings = budget_stages(
+        scenes, stage_screen_time(reports, scenes), assets.stages, stage_budget)
+    warnings.update(budget_warnings)
     return StockPV(tuple(motions), tuple(scenes), lyrics), reports, sorted(warnings)

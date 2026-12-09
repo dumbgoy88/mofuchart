@@ -32,3 +32,7 @@ A = Cross (confirm), B = Circle (back), Y = Triangle, X = Square, START = Start.
 | Play menu (Rhythm Game focused) | `A` | Song select, Easy tab, first song focused |
 
 Song select: `LB`/`RB` change difficulty, D-pad moves, `A` picks.
+
+Only one virtual pad may exist. Vita3K binds the first "Microsoft X-Box 360 pad"
+it finds, so a leftover vpad.py from an earlier run silently swallows all input.
+Check `grep -c "X-Box 360 pad" /proc/bus/input/devices` is 1 before a run.

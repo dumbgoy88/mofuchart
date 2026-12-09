@@ -221,3 +221,38 @@ def test_cli_converts_stock_edit_pv(tmp_path, monkeypatch, capsys):
     assert "Motion CMN_MCA00_50_53 → CMN_EDT_PSP01_50_42" in warnings
     assert "Sprite set SPR_EDIT_PVBACK156 → stage STGNS224" in warnings
     assert "Dropped: LYRIC=1, TARGET_FLAG=1" in warnings
+
+
+def test_stage_budget_keeps_most_shown_stages():
+    from mofuchart.export.megamix_pv import budget_stages
+
+    scenes = [{"stage": "A"}, {"stage": "B"}, {"spr_set_back": "SPR"}, {"stage": "C"}]
+    usage = {"A": 100, "B": 500, "C": 300}
+    sizes = {"A": 10, "B": 15, "C": 9}
+    result, warnings = budget_stages(scenes, usage, sizes, budget=25)
+    # B (most shown) and C fit in 25; A is moved onto B, the sprite field gets B as its stage.
+    assert [scene["stage"] for scene in result] == ["B", "B", "B", "C"]
+    assert result[2]["spr_set_back"] == "SPR"
+    assert "Stage A → B (stage memory budget)" in warnings
+    assert any(warning.startswith("Kept stages B, C") for warning in warnings)
+
+
+def test_stage_budget_always_keeps_one_stage_and_leaves_fitting_banks_alone():
+    from mofuchart.export.megamix_pv import budget_stages
+
+    scenes = [{"stage": "A"}, {"stage": "B"}]
+    result, warnings = budget_stages(scenes, {"A": 1, "B": 1}, {"A": 50, "B": 50}, budget=10)
+    assert [scene["stage"] for scene in result] == ["A", "A"]
+    same, none = budget_stages(scenes, {}, {"A": 1, "B": 1}, budget=10)
+    assert same == scenes and none == []
+
+
+def test_stage_screen_time_follows_field_switches():
+    from types import SimpleNamespace as NS
+
+    from mofuchart.export.megamix_pv import stage_screen_time
+
+    events = (NS(tick=0, opcode=14, args=(1,)), NS(tick=100, opcode=14, args=(2,)),
+              NS(tick=400, opcode=14, args=(1,)), NS(tick=450, opcode=32, args=()))
+    report = NS(chart=NS(pv_commands=events))
+    assert stage_screen_time([report], [{"stage": "A"}, {"stage": "B"}]) == {"A": 150, "B": 300}
