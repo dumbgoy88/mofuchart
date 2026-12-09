@@ -116,3 +116,54 @@ def test_merge_refuses_changes_to_base_fields(tmp_path):
     with pytest.raises(ValueError, match="changes a base PV field"):
         merge_packages([mod], tmp_path / "out", pv_db=base)
     assert not (tmp_path / "out").exists()
+
+
+def test_merge_replaces_a_base_song_in_place(tmp_path, capsys):
+    original = (b"pv_600.disp2d.set_name=227\r\npv_600.song_name=Base\r\npv_600.sort_index=0\r\n"
+                b"pv_607.song_name=Kept\r\npv_607.sort_index=1\r\n")
+    table = unlock_fixture()
+    base = write(tmp_path / "base/rom", "pv_db.txt", original)
+    write(base.parent, UNLOCK_PATH, table.serialize())
+    field_base = b"pv_600.field.01.stage=STGPV_BASE\r\npv_607.field.01.stage=STGPV_KEPT\r\n"
+    write(base.parent, "pv_field.txt", field_base)
+    a = package(tmp_path / "a", 695, "New", original=original, table=table, sort_index=100,
+                extras=[("pv_field.txt", field_base + b"pv_695.field.01.stage=STGNS_NEW\r\n")])
+    out = tmp_path / "merged"
+    argv = ["merge-diva-f", str(a), "--out", str(out), "--pv-db", str(base), "--replace", f"{a}=600"]
+    assert main(argv) == 0
+    assert "PV 695 → 600" in capsys.readouterr().out
+    merged = out / "rom_patch/rom"
+    db = (merged / "pv_db.txt").read_bytes()
+    assert b"pv_600.song_name=New\r\n" in db and b"Base" not in db
+    assert b"pv_600.sort_index=0\r\n" in db and b"pv_600.disp2d.set_name=227\r\n" in db
+    assert b"pv_600.song_file_name=rom/sound/song/pv_695.ogg\r\n" in db
+    assert b"\npv_695." not in db and not db.startswith(b"pv_695.") and b"pv_607.song_name=Kept\r\n" in db
+    assert (merged / "sound/song/pv_695.ogg").read_bytes() == b"New"
+    fields = (merged / "pv_field.txt").read_bytes()
+    assert fields == b"pv_600.field.01.stage=STGNS_NEW\r\npv_607.field.01.stage=STGPV_KEPT\r\n"
+    # The base song's own unlock record stays; no record is added for the package's old ID.
+    assert list(UnlockTable.read((merged / UNLOCK_PATH).read_bytes()).pv_records) == [600]
+
+
+def test_merge_replace_requires_a_known_base_song(tmp_path):
+    original = b"pv_600.song_name=Base\r\n"
+    table = unlock_fixture()
+    base = write(tmp_path / "base/rom", "pv_db.txt", original)
+    write(base.parent, UNLOCK_PATH, table.serialize())
+    a = package(tmp_path / "a", 695, "New", original=original, table=table)
+    with pytest.raises(ValueError, match="not in the base"):
+        merge_packages([a], tmp_path / "out", pv_db=base, replace={a: 650})
+
+
+def test_merge_replacements_with_the_same_source_id_get_separate_assets(tmp_path):
+    original = b"pv_600.song_name=One\r\npv_607.song_name=Two\r\n"
+    table = unlock_fixture()
+    base = write(tmp_path / "base/rom", "pv_db.txt", original)
+    write(base.parent, UNLOCK_PATH, table.serialize())
+    a = package(tmp_path / "a", 695, "A", original=original, table=table)
+    b = package(tmp_path / "b", 695, "B", original=original, table=table)
+    changes = merge_packages([a, b], tmp_path / "out", pv_db=base, renumber=True, replace={a: 607, b: 600})
+    assert [(old, new) for _, old, new in changes] == [(695, 607), (695, 601), (601, 600)]
+    db = (tmp_path / "out/rom_patch/rom/pv_db.txt").read_bytes()
+    assert b"pv_607.song_file_name=rom/sound/song/pv_695.ogg\r\n" in db
+    assert b"pv_600.song_file_name=rom/sound/song/pv_601.ogg\r\n" in db

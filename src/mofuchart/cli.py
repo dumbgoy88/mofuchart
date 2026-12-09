@@ -210,6 +210,8 @@ def build_parser():
     merger.add_argument("--pv-db", required=True, type=Path, help="Base loose rom/pv_db.txt")
     merger.add_argument("--out", required=True, type=Path)
     merger.add_argument("--renumber", action="store_true", help="Assign fresh IDs to colliding PVs")
+    merger.add_argument("--replace", action="append", default=[], metavar="PACKAGE=PV",
+                        help="Put a single-PV package in place of an existing base PV (repeatable)")
     validation_parser = commands.add_parser("validate", help="Validate a generated song folder")
     validation_parser.add_argument("path", type=Path)
     evaluation = commands.add_parser("evaluate", help="Compare generated charts with official Mega Mix+ priors")
@@ -274,8 +276,14 @@ def main(argv=None) -> int:
                 announce_export(result, "diva-f")
             case "merge-diva-f":
                 require_local_output(args.out)
+                replacements = {}
+                for item in args.replace:
+                    package, sep, pv_id = item.rpartition("=")
+                    if not sep or not package or not pv_id.isdigit():
+                        raise ValueError(f"--replace expects PACKAGE=PV, got {item!r}")
+                    replacements[Path(package)] = int(pv_id)
                 for package, old, new in diva_f_merge.merge_packages(args.packages, args.out, pv_db=args.pv_db,
-                                                                      renumber=args.renumber):
+                                                                      renumber=args.renumber, replace=replacements):
                     print(f"{package}: PV {old} → {new}")
                 print(args.out / "rom_patch/rom")
             case "validate":

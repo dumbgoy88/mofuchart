@@ -32,6 +32,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--difficulty", type=int, default=0, help="RB presses from Easy")
     ap.add_argument("--shots", type=int, default=16)
+    ap.add_argument("--song", type=int, default=0, help="D-pad Down presses from the first song")
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--refs", default="/mnt/G/mofuchart/vita3k_refs")
     args = ap.parse_args()
@@ -103,6 +104,8 @@ def main():
         elif name == "select":
             for _ in range(args.difficulty):
                 send("RB 250; WAIT 1000")
+            for _ in range(args.song):
+                send("DOWN 200; WAIT 600")
             shot("select")
 
             def advance(current, nxt, tries=10, settle=60):

@@ -94,13 +94,39 @@ def _assign_sort_indexes(base_text: str, entries: dict[int, dict[str, str]]) -> 
         fields["sort_index"] = str(index)
 
 
+def _without_pvs(data: bytes, pv_ids: set[int]) -> bytes:
+    """Drop every line of the given PVs, keeping everything else byte for byte."""
+    if not pv_ids:
+        return data
+    keep = []
+    for line in data.splitlines(keepends=True):
+        match = PV_LINE.fullmatch(line.decode("utf-8-sig").strip())
+        if not (match and int(match[1]) in pv_ids):
+            keep.append(line)
+    return b"".join(keep)
+
+
+# Song-select keys a replacement inherits from the base song so it stays listed with its art.
+INHERITED_KEYS = ("sort_index", "disp2d.set_name")
+
+
 def merge_packages(
     packages: list[Path], output: Path, *, pv_db: Path, renumber: bool = False,
+    replace: dict[Path, int] | None = None,
 ) -> list[tuple[Path, int, int]]:
+    """Merge packages; `replace` maps a single-PV package to the base PV it takes over."""
     original = pv_db.read_bytes()
     base = pv_entries(original)
     if not base:
         raise ValueError(f"No PV entries found in {pv_db}")
+    replace = {Path(package).resolve(): pv_id for package, pv_id in (replace or {}).items()}
+    if unknown := replace.keys() - {Path(package).resolve() for package in packages}:
+        raise ValueError(f"--replace names a package that is not being merged: {sorted(map(str, unknown))[0]}")
+    for pv_id in replace.values():
+        if pv_id not in base:
+            raise ValueError(f"Cannot replace PV {pv_id}; it is not in the base pv_db.txt")
+    if len(set(replace.values())) != len(replace):
+        raise ValueError("Each base PV can be replaced by only one package")
     if output.resolve().is_relative_to(pv_db.parent.resolve()):
         raise ValueError("Choose an output outside the base ROM")
 
@@ -135,6 +161,7 @@ def merge_packages(
         occupied.update(base_fields)
 
     merged_fields = {}
+    replaced: set[int] = set()
     merged_entries, merged_files, unlock_additions = {}, {}, []
     allocated, directories, changes = {}, {}, []
     for package, entries, files in inputs:
@@ -151,6 +178,9 @@ def merge_packages(
         if rows.keys() - entries.keys():
             raise ValueError(f"Unlock PV IDs must belong to the corresponding package: {package}")
 
+        target = replace.get(Path(package).resolve())
+        if target is not None and len(entries) != 1:
+            raise ValueError(f"--replace needs a package with exactly one PV: {package}")
         for pv_id, fields in entries.items():
             destination = pv_id
             if pv_id in occupied:
@@ -161,7 +191,18 @@ def merge_packages(
                           for key, value in other.items() if key.rsplit(".", 1)[-1] in PATH_KEYS}
                 fields, files = _renumber(fields, files, pv_id, destination, shared)
                 changes.append((package, pv_id, destination))
-            if pv_id in rows:
+            if target is not None:
+                # The package's assets keep their own ID paths; only the database entry moves.
+                fields = dict(fields)
+                for key in INHERITED_KEYS:
+                    fields.pop(key, None)
+                    if key in base[target]:
+                        fields[key] = base[target][key]
+                changes.append((package, destination, target))
+                occupied.add(destination)  # its asset paths still use this ID
+                destination = target
+                replaced.add(target)
+            if pv_id in rows and target is None:
                 # MMFE's cloned unconditional record has no PV prerequisite to rewrite.
                 row = rows[pv_id]
                 if destination != pv_id and row[4:] != base_unlock.clone_unconditional(destination).pv_records[destination][4:]:
@@ -191,13 +232,16 @@ def merge_packages(
             allocated[canonical] = relative
             merged_files[relative] = source
 
-    _assign_sort_indexes(base_text, merged_entries)
+    _assign_sort_indexes(base_text, {pv_id: fields for pv_id, fields in merged_entries.items()
+                                     if pv_id not in replaced})
+    if replaced and base_field_data is None and (pv_db.parent / FIELD).exists():
+        base_field_data = (pv_db.parent / FIELD).read_bytes()  # drop the replaced songs' stage banks
     with staged_output(output) as stage:
         rom = stage / OVERRIDE
         rom.mkdir(parents=True)
-        (rom / DB).write_bytes(write_pv_database(original, merged_entries))
+        (rom / DB).write_bytes(write_pv_database(_without_pvs(original, replaced), merged_entries))
         if base_field_data is not None:
-            (rom / FIELD).write_bytes(write_pv_database(base_field_data, merged_fields))
+            (rom / FIELD).write_bytes(write_pv_database(_without_pvs(base_field_data, replaced), merged_fields))
         if base_unlock is not None:
             (rom / UNLOCK).parent.mkdir()
             (rom / UNLOCK).write_bytes(base_unlock.add(tuple(unlock_additions)).serialize())
