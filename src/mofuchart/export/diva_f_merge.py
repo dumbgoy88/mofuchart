@@ -5,9 +5,9 @@ import re
 import shutil
 from pathlib import Path
 
-from .diva_f import PV_ASSET, SORT_INDEX, _choose_id, append_pv_entries
+from .diva_f import PV_ASSET, SORT_INDEX, _choose_id
 from .diva_f_layout import OVERRIDE, package_rom, relative_path, rom_files
-from .diva_f_pv import PV_FIELD_PATH
+from .diva_f_pv import PV_FIELD_PATH, write_pv_database
 from .diva_f_unlock import PV_SECTION, UNLOCK_PATH, UnlockTable, with_id
 from .ph_reader import staged_output
 
@@ -195,9 +195,9 @@ def merge_packages(
     with staged_output(output) as stage:
         rom = stage / OVERRIDE
         rom.mkdir(parents=True)
-        (rom / DB).write_bytes(append_pv_entries(original, merged_entries))
+        (rom / DB).write_bytes(write_pv_database(original, merged_entries))
         if base_field_data is not None:
-            (rom / FIELD).write_bytes(append_pv_entries(base_field_data, merged_fields))
+            (rom / FIELD).write_bytes(write_pv_database(base_field_data, merged_fields))
         if base_unlock is not None:
             (rom / UNLOCK).parent.mkdir()
             (rom / UNLOCK).write_bytes(base_unlock.add(tuple(unlock_additions)).serialize())

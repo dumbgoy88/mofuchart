@@ -7,7 +7,7 @@ from .diva_f_dsc import write_dsc
 from .diva_f_layout import TITLE_IDS
 from .diva_f_media import write_audio, write_video
 from .diva_f_profile import fill_charts
-from .diva_f_pv import PV_FIELD_PATH, StockPV
+from .diva_f_pv import PV_FIELD_PATH, StockPV, write_pv_database
 from .diva_f_unlock import UNLOCK_PATH, UnlockTable
 from .ph_reader import Chart, ExportResult, Song, read_song, single_line, staged_output
 
@@ -41,13 +41,6 @@ def _choose_id(database: str, rom: Path, requested: int | None, reserved=()) -> 
     if free is None:
         raise ValueError("No free DIVA f PV ID in the custom song range")
     return free
-
-
-def append_pv_entries(original: bytes, entries: dict[int, dict[str, str]]) -> bytes:
-    payload = b"".join(f"pv_{pv_id:03}.{key}={value}\r\n".encode("utf-8")
-                       for pv_id, fields in entries.items() for key, value in fields.items())
-    separator = b"\r\n" if payload and original and not original.endswith(b"\n") else b""
-    return original + separator + payload
 
 
 def _entry(
@@ -128,9 +121,9 @@ def export_model(
         audio = rom / "sound/song" / f"{stem}.ogg"
         audio.parent.mkdir(parents=True)
         entry = _entry(song, charts, pv_id, sort_index, stock_pv)
-        (rom / "pv_db.txt").write_bytes(append_pv_entries(original, {pv_id: entry}))
+        (rom / "pv_db.txt").write_bytes(write_pv_database(original, {pv_id: entry}))
         if stock_pv is not None:
-            (rom / PV_FIELD_PATH).write_bytes(append_pv_entries(base_fields, {pv_id: stock_pv.field_entries()}))
+            (rom / PV_FIELD_PATH).write_bytes(write_pv_database(base_fields, {pv_id: stock_pv.field_entries()}))
         if table is not None:
             unlock = rom / UNLOCK_PATH
             unlock.parent.mkdir()

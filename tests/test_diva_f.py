@@ -15,6 +15,7 @@ from mofuchart.cli import main
 from mofuchart.export import diva_f_media
 from mofuchart.export.diva_f_dsc import write_dsc
 from mofuchart.export.diva_f_profile import fill_charts, target_type
+from mofuchart.export.diva_f_pv import write_pv_database
 from mofuchart.export.ph_reader import Note, read_song
 from test_megamix import ph_song
 
@@ -84,6 +85,18 @@ def test_dsc_corpus():
             assert decode_dsc(path.read_bytes(), fragment=path.relative_to(rom).as_posix() == "script/pv270/movie.dsc")
         except (AssertionError, IndexError, struct.error) as exc:
             pytest.fail(f"Could not decode {path}: {exc}")
+
+
+def test_pv_database_sorts_inserted_keys_and_preserves_repeated_keys():
+    original = (b"\xef\xbb\xbf# base\npv_600.field.01.frame.10=ten\r\n"
+                b"pv_600.field.01.frame.2=first\npv_900.field.length=1\n"
+                b"pv_600.field.01.frame.2=last")
+    assert write_pv_database(original, {695: {"field.length": "1", "field.01.stage": "STGNS209"}}) == (
+        b"\xef\xbb\xbf# base\r\npv_600.field.01.frame.2=first\r\n"
+        b"pv_600.field.01.frame.2=last\r\npv_600.field.01.frame.10=ten\r\n"
+        b"pv_695.field.01.stage=STGNS209\r\npv_695.field.length=1\r\n"
+        b"pv_900.field.length=1\r\n"
+    )
 
 
 def test_mapping_and_difficulty_policies(ph_song):
