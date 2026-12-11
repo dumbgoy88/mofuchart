@@ -129,11 +129,17 @@ def generate_slots(analysis, names, profile, seed, planner):
     highest_rank = max(DIFFICULTIES[name].rank for name in names)
     for name, difficulty in DIFFICULTIES.items():
         plan = planner.prepare(name, anchors, profile.note_source)
+        arrangements = {}
 
         def arrange(beta):
-            selected = list(planner.events(plan.choose(beta)))
+            slots = plan.choose(beta)
+            key = slots.tobytes()
+            if key in arrangements:
+                return arrangements[key]
+            selected = list(planner.events(slots))
             events = [replace(event) for event in selected]
             assign_buttons(events, analysis, difficulty, profile, Random(f"{seed}:{name}:buttons"))
+            arrangements[key] = selected, events
             return selected, events
 
         low, high = star_window(difficulty.rank, profile.density)

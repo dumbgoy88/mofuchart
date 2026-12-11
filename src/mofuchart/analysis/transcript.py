@@ -252,12 +252,16 @@ def fill_transcript_gaps(novelty, words: list[VocalWord], syllables: list[Syllab
     return with_sustains(sorted(syllables, key=lambda part: part.time), novelty)
 
 
+def syllable_cache_key(model: str | None, language: str | None, lyrics: str) -> str:
+    return hashlib.sha256("\0".join((model or "acoustic", language or "", lyrics)).encode()).hexdigest()
+
+
 def add_syllables(analysis: Analysis, get_voice, cached: bool, lyrics: str,
                   requested: str | None, language: str | None) -> Analysis:
     if not analysis.vocal_stem_activity:
         raise ValueError("Vocal note sourcing requires a usable Demucs vocal stem.")
     model = resolve_model(requested)
-    key = hashlib.sha256("\0".join((model or "acoustic", language or "", lyrics)).encode()).hexdigest()
+    key = syllable_cache_key(model, language, lyrics)
     path = cache_directory() / f"{SYLLABLE_VERSION}-syllables-{analysis.audio_hash}-{key}.json"
     if cached and (data := read_json(path)) is not None:
         try:

@@ -11,7 +11,7 @@ import numpy as np
 
 from mofuchart.analysis import VERSION, cache_directory
 from mofuchart.analysis.levels import LEVEL_VERSION
-from mofuchart.analysis.transcript import resolve_model
+from mofuchart.analysis.transcript import SYLLABLE_VERSION, resolve_model, syllable_cache_key
 from mofuchart.benchmark.corpus import ROOT, action_onsets, training_corpus
 from mofuchart.benchmark.grid import official_phase
 from mofuchart.benchmark.runner import prepare, prepare_environment
@@ -44,13 +44,16 @@ def prepare_row(row, model, prepare_only):
     return training_row(song, actions, phase, measured, levels), elapsed
 
 
-def is_warm(song):
+def is_warm(song, model):
     audio = ROOT / "official" / "audio" / (song.key + ".ogg")
     if not audio.is_file():
         return False
     with audio.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
-    return (cache_directory() / f"{VERSION}-demucs-{digest}.json").is_file() and (
+    key = syllable_cache_key(model, None, "")
+    cache = cache_directory()
+    return (cache / f"{VERSION}-demucs-{digest}.json").is_file() and (
+        cache / f"{SYLLABLE_VERSION}-syllables-{digest}-{key}.json").is_file() and (
         ROOT / "official" / "stem-levels" / f"{LEVEL_VERSION}-{digest}.json").is_file()
 
 
@@ -78,7 +81,7 @@ def main():
     started = monotonic()
     rows = list(fitted_songs(game, args.additional))
     if args.cached_only:
-        rows = [row for row in rows if is_warm(row[0])]
+        rows = [row for row in rows if is_warm(row[0], model)]
     results = {}
     failures = 0
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
