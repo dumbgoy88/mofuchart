@@ -12,7 +12,8 @@ from mofuchart.difficulty import DIFFICULTIES
 from mofuchart.priors import PRIORS
 
 from .models import Event
-from .slot_features import CELL, FEATURE_NAMES, NO_SYLLABLES, STEMS, TICKS, design, feature_columns, grid_from_beats
+from .slot_features import (CELL, FEATURE_NAMES, NO_SYLLABLES, STEMS, TICKS, design, feature_columns,
+                            grid_from_beats, syllable_times)
 
 PLANNERS = ("legacy", "slots")
 DEFAULT_PLANNER = "legacy"
@@ -94,6 +95,28 @@ def audio_grid(timing):
     if len(beats) % 2 == 0:
         beats = np.r_[beats, 2 * beats[-1] - beats[-2]]
     return grid_from_beats(beats, first_beat=first_beat)
+
+
+# Vocal-led cells are not limited to the official vocabulary: a sung line
+# may sit off the 8th grid (a flow behind the beat), so any 16th or triplet
+# position is allowed and the tier is enforced by spacing instead.
+VOCAL_SPACING = (6, 6, 4, 3, 3)  # minimum ticks between notes (12 per beat)
+VOCAL_POSITIONS = (0, 3, 4, 6, 8, 9)
+
+
+@cache
+def vocal_patterns(rank):
+    ticks = [beat * TICKS + tick for beat in (0, 1) for tick in VOCAL_POSITIONS]
+    spacing = VOCAL_SPACING[rank]
+    found = []
+
+    def extend(pattern, start):
+        found.append(tuple(pattern))
+        for index in range(start, len(ticks)):
+            if not pattern or ticks[index] - pattern[-1] >= spacing:
+                extend(pattern + [ticks[index]], index + 1)
+    extend([], 0)
+    return tuple(found)
 
 
 def usable_pattern(pattern, rank):
@@ -315,8 +338,9 @@ class SlotPlanner:
                         & (np.maximum(f["on_bass"], f["on_other"]) >= .40)
                         & (f["lv_drums"] + f["lv_other"] + f["lv_bass"] >= 2.)))
         self.support &= np.isin(self.grid.ticks % TICKS, (0, 6))
-        self.syllable, self.syl_error = nearest_attack(
-            self.grid.times, [part.time for part in analysis.syllables or []])
+        self.syllable_times = syllable_times(analysis)
+        self.syllable, self.syl_error = nearest_attack(self.grid.times, self.syllable_times)
+        self.exact_vocals, self.min_gap = False, 0
         self.stem_errors = {}
         for stem in STEMS:
             attacks = [x[0] for x in analysis.stem_onsets.get(stem, ())]
@@ -326,6 +350,8 @@ class SlotPlanner:
     def prepare(self, name, anchors, note_source):
         rules = DIFFICULTIES[name]
         model = self.models[name]
+        self.exact_vocals = note_source == "vocals" and bool(self.analysis.syllables)
+        self.min_gap = rules.min_gap_ms
         if name not in self.base_scores:
             logits = (self.design @ model.full if self.analysis.syllables
                       else self.design[:, NO_SYLLABLES] @ model.no_syllables)
@@ -334,7 +360,8 @@ class SlotPlanner:
         allowed = self.allowed
         if note_source == "vocals" and self.analysis.syllables:
             f = self.features
-            lead = np.maximum(f["syl"], f["syl8"]) if rules.rank <= 2 else f["syl"]
+            # Notes may sit wherever the syllable lands, so no 8th collapse.
+            lead = f["syl"]
             sung = np.convolve((np.maximum(f["syl"], f["syl8"]) > .05).astype(float),
                                np.ones(2 * SUNG_REACH + 1), "same") > 0
             allowed = allowed & (~sung | (lead >= .3))
@@ -347,11 +374,14 @@ class SlotPlanner:
         runs, window = None, 3
         if note_source == "vocals" and self.analysis.syllables:
             # Hard and below join syllables an 8th apart; Extreme a 16th apart.
-            runs = (RUN_BONUS * lead * allowed, 6 if rules.rank <= 2 else 3)
+            runs = (RUN_BONUS * lead * allowed, 8 if rules.rank <= 2 else 4)
             window = PHRASE_QUOTA_CELLS
         odds[np.isin(self.times, [event.time for event in anchors])] += NESTING_BONUS[rules.rank]
         prior = PRIORS[rules.rank]
-        patterns = tuple(pattern for pattern in model.patterns if usable_pattern(pattern, rules.rank))
+        if note_source == "vocals" and self.analysis.syllables:
+            patterns = vocal_patterns(rules.rank)
+        else:
+            patterns = tuple(pattern for pattern in model.patterns if usable_pattern(pattern, rules.rank))
         return TemplatePlan(
             self.times, odds, allowed, patterns, rules.min_gap_ms,
             [(500, rules.burst), (1000, rules.peak), (2000, round(2 * prior.peak_2s)),
@@ -360,19 +390,44 @@ class SlotPlanner:
             runs=runs, quota_window=window,
         )
 
+    def exact_times(self, chosen, syllables):
+        """Move syllable notes onto the measured vocal attack (vocal-led charts).
+
+        A flow that lands a little ahead of or behind the beat would otherwise
+        be charted on the grid, where the kick and hi-hat sit.
+        """
+        times = self.times[chosen].astype(int).copy()
+        if not self.exact_vocals:
+            return times
+        measured = np.rint(self.syllable_times * 1000).astype(int)
+        for order, slot in enumerate(chosen):
+            index = syllables.get(slot)
+            if index is None:
+                continue
+            target = int(measured[index])
+            if abs(target - times[order]) > 50:
+                continue
+            before = times[order - 1] if order else -10 ** 9
+            after = times[order + 1] if order + 1 < len(times) else 10 ** 9
+            if target - before >= self.min_gap and after - target >= self.min_gap:
+                times[order] = target
+        return times
+
     def events(self, chosen):
         sections, clusters, bars, phases, bar_starts = self.positions
         analysis = self.analysis
         slots_by_syllable = {}
         for slot in chosen:
             index = self.syllable[slot]
-            if index < 0 or self.syl_error[slot] > min(.045, self.grid.periods[slot] / TICKS * .6):
+            if index < 0 or self.syl_error[slot] > .05:
                 continue
             previous = slots_by_syllable.get(index)
             if previous is None or self.syl_error[slot] < self.syl_error[previous]:
                 slots_by_syllable[index] = slot
         syllables = {slot: int(index) for index, slot in slots_by_syllable.items()}
         triplets = {slot // TICKS for slot in chosen if slot % TICKS in (4, 8)}
+        output_times = dict(zip(chosen.tolist() if hasattr(chosen, "tolist") else chosen,
+                                self.exact_times(np.asarray(chosen), syllables)))
         for slot in chosen:
             time, period = self.grid.times[slot], self.grid.periods[slot]
             evidence = {stem: float(self.features[f"on_{stem}"][slot]) for stem in STEMS}
@@ -392,7 +447,7 @@ class SlotPlanner:
                 elif not np.isfinite(error):
                     error = self.mix_error[slot]
             yield Event(
-                int(self.times[slot]), (slot % TICKS) / TICKS, float(bar_starts[slot]),
+                int(output_times[int(slot)]), (slot % TICKS) / TICKS, float(bar_starts[slot]),
                 (int(clusters[slot]), max(0, int(bars[slot]))), int(phases[slot]), int(sections[slot]),
                 max(evidence.values()), float(min(error, 1.)), evidence["vocals"],
                 beat=float(self.grid.beats[slot]), period=1000 * float(period),

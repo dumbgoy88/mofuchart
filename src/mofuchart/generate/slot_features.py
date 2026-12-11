@@ -88,25 +88,48 @@ def snap_strength(times, ticks, attacks, strengths, lattice, limit, sigma):
     return result
 
 
+def syllable_times(analysis, limit=.06, strength=.3):
+    """Pin each estimated syllable to the nearest clear vocal-stem attack.
+
+    Word alignment smears syllable onsets by 20-45 ms and leans toward the
+    beat; the separated vocal stem's attacks mark where the voice lands. Off-
+    grid flows (a rap a little behind the beat) otherwise collapse onto the
+    kick and hi-hat grid.
+    """
+    times = np.asarray([s.time for s in analysis.syllables or []], dtype=float)
+    attacks = np.asarray([t for t, value in analysis.stem_onsets.get("vocals", ()) if value >= strength])
+    if not len(times) or not len(attacks):
+        return times
+    attacks.sort()
+    right = np.clip(np.searchsorted(attacks, times), 1, len(attacks) - 1)
+    left = right - 1
+    nearest = np.where(abs(attacks[left] - times) <= abs(attacks[right] - times), left, right)
+    error = abs(attacks[nearest] - times)
+    refined = np.where(error <= limit, attacks[nearest], times)
+    # Keep the order; two syllables must not land on one attack.
+    duplicate = np.r_[False, np.diff(nearest) == 0] & (error <= limit)
+    return np.where(duplicate, times, refined)
+
+
 def feature_columns(grid, analysis, levels):
     times, periods = grid.times, grid.periods
     tolerance = np.minimum(.045, periods / TICKS * .6)
     result = {"tick": grid.ticks}
     syllables = analysis.syllables or []
-    syllable_times = [s.time for s in syllables]
+    syllable_times_ = syllable_times(analysis)
     fine = (0, 3, 4, 6, 8, 9)
     for name, strengths in (
         ("syl", np.ones(len(syllables))), ("syl_ws", [s.word_start for s in syllables]),
         ("syl_st", [s.stressed for s in syllables]),
     ):
-        result[name] = snap_strength(times, grid.ticks, syllable_times, strengths, fine,
+        result[name] = snap_strength(times, grid.ticks, syllable_times_, strengths, fine,
                                      SYLLABLE_LIMIT, SYLLABLE_SIGMA)
-    result["syl_sus"] = snap_strength(times, grid.ticks, syllable_times,
+    result["syl_sus"] = snap_strength(times, grid.ticks, syllable_times_,
                                       [min(s.sustain / 0.5, 4) / 4 for s in syllables], fine,
                                       SYLLABLE_LIMIT, SYLLABLE_SIGMA)
     # Where a syllable falls on a 16th, an official Hard usually keeps it on
     # the nearest 8th. Measure that collapse explicitly (up to a 16th away).
-    result["syl8"] = snap_strength(times, grid.ticks, syllable_times, np.ones(len(syllables)), (0, 6),
+    result["syl8"] = snap_strength(times, grid.ticks, syllable_times_, np.ones(len(syllables)), (0, 6),
                                    periods / 4 + .012, 2 * SYLLABLE_SIGMA)
 
     for stem in STEMS:
