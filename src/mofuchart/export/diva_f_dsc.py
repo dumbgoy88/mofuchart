@@ -1,7 +1,8 @@
 """Serialize little-endian Project DIVA f scripts for the Vita."""
 
 import struct
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import replace
 from itertools import groupby
 
 from .diva_f_profile import STAR, target_type
@@ -11,6 +12,9 @@ from .ph_reader import Chart, Note, Song
 VERSION = 0x12020220
 END, TIME, MIKU_DISP, TARGET, CHANGE_FIELD, MUSIC_PLAY, BAR_TIME_SET, PV_END = 0, 1, 4, 6, 14, 25, 28, 32
 TARGET_FLYING_TIME, PV_BRANCH_MODE, MOVIE_PLAY, MOVIE_DISP = 58, 65, 67, 68
+# Stock f runs of seven or more stars are spaced 96-140 ms apart; denser runs (PH chain
+# pieces at 1/32 notes) can't be swiped one by one.
+MIN_STAR_GAP_MS = 90
 
 
 def _target(note: Note, flight: int, hold_length: int = -1, release: int = -1,
@@ -44,7 +48,21 @@ def _fold_chords(members) -> list[tuple[Note, int]]:
     return folded
 
 
+def _thin_star_runs(notes: tuple[Note, ...]) -> tuple[Note, ...]:
+    """Drop stars that follow another star more closely than f's stock charts ever do."""
+    per_time = Counter(note.time for note in notes)
+    kept, last = [], None
+    for note in notes:
+        lone_star = per_time[note.time] == 1 and target_type(note) == STAR
+        if lone_star and last is not None and target_type(last) == STAR and note.time - last.time < MIN_STAR_GAP_MS:
+            continue
+        kept.append(note)
+        last = note
+    return tuple(kept)
+
+
 def write_dsc(song: Song, chart: Chart, *, stock_pv: bool = False) -> bytes:
+    chart = replace(chart, notes=_thin_star_runs(chart.notes))
     music, groups = target_schedule(song, chart)
     lead = max(0, -min((event.tick + music * 100 for event in chart.pv_commands), default=0))
     music_tick = music * 100 + lead

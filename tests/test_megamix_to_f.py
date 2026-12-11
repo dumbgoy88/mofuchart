@@ -271,3 +271,15 @@ def test_f_chords_fold_into_targets_f_can_draw(tmp_path):
     hits = inspect_dsc(write_dsc(song, report.chart))
     assert [args[0] for _, args in hits] == [4, 5]
     assert [args[3] for _, args in hits] == [100000, 100000]
+
+
+def test_f_star_runs_keep_stock_spacing(tmp_path):
+    words = [0x14012316, 1, 0, 58, 1000, 25]
+    for i in range(6):  # stars every 40 ms
+        words += [1, 100000 + 4000 * i, 6, 12, 100000 + 10000 * i, 135000, 0, 250000, 200, 1]
+    words += [1, 300000, 32, 0]
+    report = read_chart(struct.pack(f"<{len(words)}i", *words), "extreme", 5)
+    song = Song("Test", "", "", 120, tmp_path / "audio.ogg", 3, 0, (), (report.chart,))
+    hits = inspect_dsc(write_dsc(song, report.chart))
+    assert [args[3] for _, args in hits] == [100000, 130000]
+    assert hits[1][0] - hits[0][0] == 120
