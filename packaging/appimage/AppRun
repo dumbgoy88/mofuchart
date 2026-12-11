@@ -1,0 +1,27 @@
+#!/bin/sh
+# MofuChart AppImage launcher.
+#   MofuChart.AppImage                 open the desktop studio
+#   MofuChart.AppImage studio          same
+#   MofuChart.AppImage generate …      run the command line (any mofuchart command)
+#   MofuChart.AppImage python …        the bundled Python, for debugging
+HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+PY="$HERE/usr/python/bin/python3.12"
+export PATH="$HERE/usr/bin:$PATH"
+export PYTHONNOUSERSITE=1
+unset PYTHONHOME PYTHONPATH VIRTUAL_ENV
+
+if [ $# -eq 0 ]; then
+    set -- studio
+fi
+case "$1" in
+    studio|gui)
+        shift
+        exec "$PY" -c 'import sys; from mofuchart.gui import main; sys.exit(main())' "$@" ;;
+    python)
+        shift
+        exec "$PY" "$@" ;;
+    --version)
+        cat "$HERE/VERSION"; exit 0 ;;
+    *)
+        exec "$PY" -c 'import sys; from mofuchart.cli import main; sys.exit(main())' "$@" ;;
+esac

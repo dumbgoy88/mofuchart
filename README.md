@@ -29,7 +29,27 @@ It runs entirely on your machine (Linux, Python 3.12, ffmpeg). No audio leaves i
 
 Experimental formats have been checked against reference files. Loading and playback in each game still need confirming. See [FORMAT_RESEARCH.md](FORMAT_RESEARCH.md).
 
-## Quick start
+## Download (AppImage)
+
+The easiest way to run MofuChart on Linux is a single AppImage from the [latest release](https://github.com/dumbgoy88/mofuchart/releases/latest). It includes Python, every dependency and ffmpeg, so there is nothing else to install.
+
+| File | Size | Includes |
+| --- | --- | --- |
+| `MofuChart-<version>-x86_64.AppImage` | ~530 MB | Everything: studio, Demucs stem separation, Whisper lyrics |
+| `MofuChart-lite-<version>-x86_64.AppImage` | ~265 MB | Studio and charting without the AI extras (HPSS separation, acoustic syllables) |
+
+```sh
+chmod +x MofuChart-*.AppImage
+./MofuChart-0.1.0-x86_64.AppImage                       # open the studio
+./MofuChart-0.1.0-x86_64.AppImage generate song.flac --title 'Song' --artist 'Artist' --composer 'Composer'
+./MofuChart-0.1.0-x86_64.AppImage --help                # every CLI command works the same way
+```
+
+With no arguments it opens the studio. With arguments it runs the command line, so read `uv run mofuchart …` in this README as `./MofuChart….AppImage …`. Models for the full edition download on first use, as below.
+
+If it complains about FUSE, install your distribution's `fuse` package or run it with `--appimage-extract-and-run`. To get a menu entry, use a tool such as Gear Lever or AppImageLauncher.
+
+## Run from source
 
 ```sh
 curl -LsSf https://astral.sh/uv/install.sh | sh   # if you don't have uv
@@ -239,3 +259,12 @@ Tests need ffmpeg and generate their audio from synthetic signals. Code lives in
 | [AGENTS.md](AGENTS.md) | Repository rules |
 
 Keep copyrighted audio, game files, generated exports, model weights and cached analysis out of Git. `.gitignore` covers the usual cases.
+
+### Building the AppImage
+
+```sh
+packaging/appimage/build.sh          # full edition, written to dist/
+packaging/appimage/build.sh --lite   # without Demucs and Whisper
+```
+
+The script needs uv, curl and `readelf`. It downloads pinned, checksum-verified copies of appimagetool, the AppImage runtime and a static ffmpeg build. Pushing a `v*` tag that matches the version in `pyproject.toml` makes the [AppImage workflow](.github/workflows/appimage.yml) build and smoke-test both editions and attach them to that release.

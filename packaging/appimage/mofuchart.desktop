@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MofuChart
+GenericName=Rhythm Chart Generator
+Comment=Generate Project DIVA-style rhythm game charts from your music
+Exec=mofuchart
+Icon=mofuchart
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=rhythm;chart;diva;heartbeat;music;
