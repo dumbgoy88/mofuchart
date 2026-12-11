@@ -485,22 +485,22 @@
       },
       "holdout_reference_grid": {
         "full": {
-          "grid_f1": 0.51266,
+          "grid_f1": 0.514126,
           "nps_ratio": 1.0,
-          "pauses_per_min": 8.281308,
+          "pauses_per_min": 9.334074,
           "official_pauses_per_min": 7.770098,
-          "jump": 0.533865,
+          "jump": 0.536003,
           "official_jump": 0.608743,
-          "rest_iou": 0.443212
+          "rest_iou": 0.458287
         },
         "no_syllables": {
-          "grid_f1": 0.416717,
-          "nps_ratio": 0.998403,
-          "pauses_per_min": 10.032233,
+          "grid_f1": 0.416877,
+          "nps_ratio": 0.998555,
+          "pauses_per_min": 10.362005,
           "official_pauses_per_min": 7.770098,
-          "jump": 0.530835,
+          "jump": 0.537142,
           "official_jump": 0.608743,
-          "rest_iou": 0.332857
+          "rest_iou": 0.340519
         }
       }
     },
@@ -1096,22 +1096,22 @@
       },
       "holdout_reference_grid": {
         "full": {
-          "grid_f1": 0.611591,
-          "nps_ratio": 0.998127,
-          "pauses_per_min": 8.948864,
+          "grid_f1": 0.605911,
+          "nps_ratio": 1.0,
+          "pauses_per_min": 8.693182,
           "official_pauses_per_min": 7.926136,
-          "jump": 0.494429,
+          "jump": 0.485185,
           "official_jump": 0.54341,
-          "rest_iou": 0.368722
+          "rest_iou": 0.354756
         },
         "no_syllables": {
-          "grid_f1": 0.558577,
+          "grid_f1": 0.560669,
           "nps_ratio": 1.0,
-          "pauses_per_min": 7.142288,
+          "pauses_per_min": 6.377043,
           "official_pauses_per_min": 7.926136,
-          "jump": 0.472319,
+          "jump": 0.468526,
           "official_jump": 0.54341,
-          "rest_iou": 0.270647
+          "rest_iou": 0.278023
         }
       }
     },
@@ -1978,22 +1978,22 @@
       },
       "holdout_reference_grid": {
         "full": {
-          "grid_f1": 0.576271,
-          "nps_ratio": 0.998791,
-          "pauses_per_min": 6.0,
+          "grid_f1": 0.580259,
+          "nps_ratio": 0.998387,
+          "pauses_per_min": 5.441414,
           "official_pauses_per_min": 6.121591,
-          "jump": 0.411442,
+          "jump": 0.410944,
           "official_jump": 0.509562,
-          "rest_iou": 0.292307
+          "rest_iou": 0.303725
         },
         "no_syllables": {
-          "grid_f1": 0.540379,
-          "nps_ratio": 0.998008,
-          "pauses_per_min": 3.323864,
+          "grid_f1": 0.542373,
+          "nps_ratio": 1.0,
+          "pauses_per_min": 3.835227,
           "official_pauses_per_min": 6.121591,
-          "jump": 0.417256,
+          "jump": 0.415182,
           "official_jump": 0.509562,
-          "rest_iou": 0.239759
+          "rest_iou": 0.227741
         }
       }
     },
@@ -3206,20 +3206,20 @@
         "full": {
           "grid_f1": 0.590454,
           "nps_ratio": 0.99888,
-          "pauses_per_min": 5.781503,
+          "pauses_per_min": 5.101635,
           "official_pauses_per_min": 6.121591,
-          "jump": 0.381134,
+          "jump": 0.385465,
           "official_jump": 0.492314,
           "rest_iou": 0.317365
         },
         "no_syllables": {
-          "grid_f1": 0.552743,
-          "nps_ratio": 0.99888,
-          "pauses_per_min": 2.1875,
+          "grid_f1": 0.555097,
+          "nps_ratio": 0.997845,
+          "pauses_per_min": 1.875,
           "official_pauses_per_min": 6.121591,
-          "jump": 0.356503,
+          "jump": 0.361809,
           "official_jump": 0.492314,
-          "rest_iou": 0.269461
+          "rest_iou": 0.263473
         }
       }
     },
@@ -4330,25 +4330,25 @@
       },
       "holdout_reference_grid": {
         "full": {
-          "grid_f1": 0.686775,
-          "nps_ratio": 1.0,
+          "grid_f1": 0.685979,
+          "nps_ratio": 0.998586,
           "pauses_per_min": 4.081061,
           "official_pauses_per_min": 5.1,
-          "jump": 0.402286,
+          "jump": 0.400129,
           "official_jump": 0.504288,
           "rest_iou": 0.254087
         },
         "no_syllables": {
-          "grid_f1": 0.662021,
+          "grid_f1": 0.66087,
           "nps_ratio": 1.0,
-          "pauses_per_min": 4.761238,
+          "pauses_per_min": 4.8,
           "official_pauses_per_min": 5.1,
-          "jump": 0.378619,
+          "jump": 0.384186,
           "official_jump": 0.504288,
-          "rest_iou": 0.270384
+          "rest_iou": 0.267377
         }
       }
     }
   },
-  "fit_seconds": 27.3
+  "fit_seconds": 32.0
 }

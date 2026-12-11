@@ -19,7 +19,9 @@ from .rhythm import candidates, select_rhythm
 # regression gives official charts of the tier (tier medians about 2.9 / 4.2
 # / 5.6 / 7.7 / 8.3), so a generated Hard is no harder than a typical
 # official Hard.
-STAR_WINDOWS = ((2.5, 3.1), (3.95, 4.45), (5.35, 5.85), (7.45, 7.95), (8.05, 8.55))
+# Extreme and Extra Extreme sit half a star below the official tier medians
+# (7.7 / 8.3): playtests found 8-star generated Extremes "way too hard".
+STAR_WINDOWS = ((2.5, 3.1), (3.95, 4.45), (5.35, 5.85), (6.95, 7.45), (7.55, 8.05))
 
 
 def star_window(rank, density):

@@ -17,6 +17,19 @@ from .slot_features import CELL, FEATURE_NAMES, NO_SYLLABLES, STEMS, TICKS, desi
 PLANNERS = ("legacy", "slots")
 DEFAULT_PLANNER = "legacy"
 VOCAL_BONUS = 1.4
+# Vocal-led charts: the official-trained model prefers beats with kick/808
+# support, so on a fast rap over a heavy 808 the "vocals" bonus alone still
+# charted the drums (playtest, doggirl anthem Hard). While a line is sung,
+# only slots carrying a syllable may hold a note (on Hard and below, a 16th
+# syllable may collapse onto its 8th). Between lines, follow the melody stem
+# and discourage kick/808-only slots.
+SUNG_REACH = 9  # ticks (3/4 beat) around a syllable that count as a sung line
+WORD_START_BONUS = .6
+MELODY_BONUS, LOW_END_PENALTY = 1.0, 1.2
+RUN_BONUS = 2.
+# Let density gather inside a sung phrase (runs, then breaths): vocal-led
+# quotas smooth over five two-beat cells instead of three.
+PHRASE_QUOTA_CELLS = 5
 NESTING_BONUS = (0., .35, 1.30, .75, .85)
 MAX_LOG_ODDS = np.log(9999.)
 ACTIVE_GAP_MS = (3100, 2700, 2300, 2200, 2200)
@@ -102,7 +115,7 @@ class TemplatePlan:
     """Prepare cell scores and a minimum-gap transition mask once per tier."""
 
     def __init__(self, times, log_odds, allowed, patterns, gap, peaks, *, support=None, active_gap=None,
-                 expected=None, quota_weight=QUOTA_WEIGHT):
+                 expected=None, quota_weight=QUOTA_WEIGHT, runs=None, quota_window=3):
         self.times = times
         self.log_odds = log_odds
         self.peaks = [(gap, 1), *peaks]
@@ -125,10 +138,24 @@ class TemplatePlan:
             if len(pattern) >= 2:
                 self.feasible[:, index] &= (np.diff(cells[:, pattern], axis=1) >= gap).all(axis=1)
         self.scores = log_odds.reshape(-1, CELL) @ self.members.T
+        if runs is not None and len(self.scores):
+            # Reward consecutive picks that both carry a syllable: a sung
+            # fragment charted whole reads as the vocal line, while scattered
+            # on-beat syllables read as the kick pattern.
+            strength, spacing = runs
+            lead = strength.reshape(-1, CELL)
+            bonus = np.zeros_like(self.scores)
+            for index, pattern in enumerate(patterns):
+                for a, b in zip(pattern, pattern[1:]):
+                    if b - a <= spacing:
+                        bonus[:, index] += np.minimum(lead[:, a], lead[:, b])
+            self.scores = self.scores + bonus
         self.quota = None
         if expected is not None and len(self.scores):
             per_cell = np.where(allowed, expected, 0.).reshape(-1, CELL).sum(axis=1)
-            self.quota = np.convolve(np.pad(per_cell, 1, mode="edge"), np.full(3, 1 / 3), "valid")
+            half = quota_window // 2
+            self.quota = np.convolve(np.pad(per_cell, half, mode="edge"), np.full(quota_window, 1 / quota_window),
+                                     "valid")
             mean = self.quota[self.quota > 0].mean() if (self.quota > 0).any() else 1.
             self.quota = mean * (self.quota / mean) ** QUOTA_POWER
             self.quota_weight = quota_weight
@@ -147,9 +174,11 @@ class TemplatePlan:
         if self.quota is None:
             scores = self.scores + beta * self.counts
         else:
-            # beta is the log of the quota scale, so it stays monotone for the star loop.
+            # beta scales every quota (as its log) and also prices each note, so
+            # strongly favored slots (sung runs) still respond to the star loop.
             target = np.exp(beta) * self.quota
-            scores = self.scores - self.quota_weight * (self.counts[None, :] - target[:, None]) ** 2
+            scores = (self.scores + beta * self.counts
+                      - self.quota_weight * (self.counts[None, :] - target[:, None]) ** 2)
         scores = np.where(feasible, scores, -np.inf)
         best = scores[0]
         back = np.empty((len(scores), len(self.first_bins)), dtype=int)
@@ -301,18 +330,34 @@ class SlotPlanner:
             logits = (self.design @ model.full if self.analysis.syllables
                       else self.design[:, NO_SYLLABLES] @ model.no_syllables)
             self.base_scores[name] = blend_repeats(np.clip(logits, -MAX_LOG_ODDS, MAX_LOG_ODDS), self.repeats)
-        expected = 1 / (1 + np.exp(-self.base_scores[name]))
         odds = self.base_scores[name].copy()
-        if note_source == "vocals":
+        allowed = self.allowed
+        if note_source == "vocals" and self.analysis.syllables:
+            f = self.features
+            lead = np.maximum(f["syl"], f["syl8"]) if rules.rank <= 2 else f["syl"]
+            sung = np.convolve((np.maximum(f["syl"], f["syl8"]) > .05).astype(float),
+                               np.ones(2 * SUNG_REACH + 1), "same") > 0
+            allowed = allowed & (~sung | (lead >= .3))
+            odds += VOCAL_BONUS * lead + WORD_START_BONUS * f["syl_ws"]
+            low_end = np.maximum(f["on_drums"], f["on_bass"]) * (f["on_other"] < .3)
+            odds += ~sung * (MELODY_BONUS * f["on_other"] - LOW_END_PENALTY * low_end)
+        elif note_source == "vocals":
             odds += VOCAL_BONUS * self.features["syl"]
+        expected = np.where(allowed, 1 / (1 + np.exp(-odds)), 0.)
+        runs, window = None, 3
+        if note_source == "vocals" and self.analysis.syllables:
+            # Hard and below join syllables an 8th apart; Extreme a 16th apart.
+            runs = (RUN_BONUS * lead * allowed, 6 if rules.rank <= 2 else 3)
+            window = PHRASE_QUOTA_CELLS
         odds[np.isin(self.times, [event.time for event in anchors])] += NESTING_BONUS[rules.rank]
         prior = PRIORS[rules.rank]
         patterns = tuple(pattern for pattern in model.patterns if usable_pattern(pattern, rules.rank))
         return TemplatePlan(
-            self.times, odds, self.allowed, patterns, rules.min_gap_ms,
+            self.times, odds, allowed, patterns, rules.min_gap_ms,
             [(500, rules.burst), (1000, rules.peak), (2000, round(2 * prior.peak_2s)),
              (4000, round(4 * prior.peak_4s))],
             support=self.support, active_gap=ACTIVE_GAP_MS[rules.rank], expected=expected,
+            runs=runs, quota_window=window,
         )
 
     def events(self, chosen):
