@@ -95,14 +95,14 @@ def playable_times(hit_ticks, notes) -> np.ndarray:
     onsets = []
     previous_chain = {}
     for tick, note in zip(hit_ticks, notes, strict=True):
-        seconds = tick / 100_000
         if note.button in (6, 7):
             previous = previous_chain.get(note.button)
-            previous_chain[note.button] = (seconds, note.flight_ms)
+            previous_chain[note.button] = (tick, note.flight_ms)
             if previous is not None:
-                threshold = np.clip(max(previous[1], note.flight_ms) / 12_000, .12, .28)
-                if .002 < seconds - previous[0] <= threshold + .003:
+                flight_ticks = 100 * max(previous[1], note.flight_ms)
+                threshold = min(28_000, max(12_000, flight_ticks / 12)) + 300
+                if 200 < tick - previous[0] <= threshold:
                     continue
-        if not onsets or seconds - onsets[-1] > .002:
-            onsets.append(seconds)
-    return np.asarray(onsets)
+        if not onsets or tick - onsets[-1] > 200:
+            onsets.append(tick)
+    return np.asarray(onsets) / 100_000

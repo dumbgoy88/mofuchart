@@ -55,7 +55,7 @@ def residual_summary(errors):
         "count": len(errors), "median_ms": float(np.median(abs(errors)) * 1000),
         "p90_ms": float(np.percentile(abs(errors), 90) * 1000),
         "signed_median_ms": float(np.median(errors) * 1000),
-        "within_20ms": float(np.mean(abs(errors) <= .020)),
+        "within_20ms": float(np.mean(abs(errors) <= .020 + 1e-10)),
     }
 
 
@@ -175,7 +175,7 @@ def follow_sources(times, analysis):
     counts["none"] = int(np.count_nonzero(~supported.any(axis=0)))
     counts["multiple"] = int(np.count_nonzero(supported.sum(axis=0) > 1))
     for index, (name, anchors) in enumerate(stems.items()):
-        counts[f"{name} within 20 ms"] = int(np.count_nonzero(distances[index] <= .020))
+        counts[f"{name} within 20 ms"] = int(np.count_nonzero(distances[index] <= .020 + 1e-10))
         control = nearest_errors(times + .125, anchors)
-        counts[f"{name} control within 20 ms"] = int(np.count_nonzero(abs(control) <= .020))
+        counts[f"{name} control within 20 ms"] = int(np.count_nonzero(abs(control) <= .020 + 1e-10))
     return dict(counts)

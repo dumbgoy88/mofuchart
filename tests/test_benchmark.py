@@ -29,7 +29,7 @@ def test_dsc_alignment_flight_music_offset_and_action_landmarks():
         return [TARGET, button, 0, 0, 0, 0, 0, 0]
 
     words = [
-        VERSION, BAR_TIME_SET, 120, 3, TIME, 25_123, *target(0), *target(1),
+        VERSION, BAR_TIME_SET, 120, 3, TIME, 25_123, *target(0), TIME, 25_323, *target(1),
         TIME, 100_001, MUSIC_PLAY, TIME, 180_003, TARGET_FLYING_TIME, 600, *target(15),
         TIME, 185_003, *target(15), *target(3),
         TIME, 190_003, *target(15),
@@ -112,6 +112,7 @@ def test_source_attribution_counts_overlaps_and_unmatched():
     }
     assert result["vocal within 20 ms"] == 1
     assert result["vocal control within 20 ms"] == 0
+    assert result["drums within 20 ms"] == 1
 
 
 def test_failure_labels_and_flow_contributions():
