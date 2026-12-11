@@ -67,6 +67,7 @@ class Options:
     lyrics: str = ""
     vocal_model: str = ""
     vocal_language: str = ""
+    taps: str = ""  # Tap guide JSON path; charts with the slot planner when set
 
 
 def overrides(style: str, weights: dict[str, float]) -> dict[str, float]:
@@ -179,10 +180,21 @@ def generate(path: Path, output: Path, options: Options, progress, check, peaks=
     require_local_output(output)
     progress(0, "Analyzing audio and tempo…", "thinking")
     check()
-    analysis = analyze(
-        path, bpm=options.bpm, offset_ms=options.offset_ms, separation="auto",
-        **vocal_analysis_options(options.note_source, asdict(options)),
-    )
+    guide, levels = None, None
+    if options.taps:
+        from ..analysis.levels import analyze_with_levels
+        from ..taps import TapGuide
+
+        guide = TapGuide.load(Path(options.taps))
+        analysis, levels = analyze_with_levels(
+            path, bpm=options.bpm, offset_ms=options.offset_ms, separation="auto",
+            **vocal_analysis_options(options.note_source, asdict(options)),
+        )
+    else:
+        analysis = analyze(
+            path, bpm=options.bpm, offset_ms=options.offset_ms, separation="auto",
+            **vocal_analysis_options(options.note_source, asdict(options)),
+        )
     check()
     if peaks is None:
         peaks = waveform(path)
@@ -192,7 +204,7 @@ def generate(path: Path, output: Path, options: Options, progress, check, peaks=
     progress(15, "Comparing Extreme arrangements across styles…" if comparing else "Charting difficulties…", "working")
     charts, style, comparison, alternatives = select_arrangement(
         analysis, list(options.difficulties), options.seed, overrides(options.style, options.weights), options.style,
-        note_source=options.note_source,
+        note_source=options.note_source, levels=levels, guide=guide,
     )
     check()
     stem = re.sub(r"[^\w-]+", "-", options.title, flags=re.UNICODE).strip("-_")[:48] or "song"

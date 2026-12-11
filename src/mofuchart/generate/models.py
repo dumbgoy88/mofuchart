@@ -35,3 +35,8 @@ class Event:
     instrumental_fill: bool = False
     syllable_index: int | None = None
     syllable_primary: bool = True
+    # Tap guide: the player's buttons (empty = automatic) and hold length in
+    # ms (-1: the player tapped it short; 0: no request).
+    tapped: bool = False
+    guide_buttons: tuple[int, ...] = ()
+    guide_hold: int = 0

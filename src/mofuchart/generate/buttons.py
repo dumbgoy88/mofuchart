@@ -105,7 +105,7 @@ def choose_mechanics(events, analysis, difficulty, profile, rng):
     attacks = stem_attacks(analysis)
     hard_vocals = rank == 2 and profile.note_source == "vocals"
     sustain = [
-        0. if e.instrumental_fill else sustain_duration(
+        float(e.guide_hold) if e.guide_hold > 0 else 0. if e.instrumental_fill else sustain_duration(
             e, analysis, attacks, use_vocal_stem=profile.note_source == "vocals",
         ) for e in events
     ]
@@ -114,20 +114,28 @@ def choose_mechanics(events, analysis, difficulty, profile, rng):
     following = [times[i + 1] - times[i] if i + 1 < n else 10_000 for i in range(n)]
     scores = [
         duration / 950 + .20 * (e.pitch is not None) + .14 * e.vocal + rng.random() * .18
-        + .25 * (following[i] < max(duration, 2.5 * e.period))
+        + .25 * (following[i] < max(duration, 2.5 * e.period)) + 10 * (e.guide_hold > 0)
         for i, (e, duration) in enumerate(zip(events, sustain))
     ]
     hold_until = {}
     last_holds = []
     for i in sorted(range(n), key=scores.__getitem__, reverse=True):
-        if len(hold_until) >= round(prior.holds * profile.holds * n):
-            break
         e = events[i]
-        if hard_vocals and i + 1 < n and events[i + 1].beat - e.beat < .96:
-            continue
-        if sustain[i] < max(390, 1.0 * e.period) or any(abs(e.time - t) < 610 for t in last_holds):
-            continue
+        if len(hold_until) >= round(prior.holds * profile.holds * n) and e.guide_hold <= 0:
+            break
+        if e.guide_hold < 0:
+            continue  # The player tapped this note short.
+        if not e.guide_hold:
+            if hard_vocals and i + 1 < n and events[i + 1].beat - e.beat < .96:
+                continue
+            if sustain[i] < max(390, 1.0 * e.period) or any(abs(e.time - t) < 610 for t in last_holds):
+                continue
         end = e.time + round(sustain[i])
+        if e.guide_hold > 0:
+            e.kind, e.end_time = "SustainNote", min(end, times[i + 1] - 60 if i + 1 < n else end)
+            hold_until[i] = e.end_time
+            last_holds.append(e.time)
+            continue
         if not profile.arcade_holds:
             end = min(end, times[i + 1] - 90 if i + 1 < n else end)
             if end - e.time < 390:
@@ -370,3 +378,12 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
             owner = owners.setdefault(e.motif[0], e.section)
             if owner == e.section and e.buttons[0] < 4:
                 faces[(e.motif, e.phase)] = e.buttons[0]
+    apply_guide_buttons(events)
+
+
+def apply_guide_buttons(events):
+    """The player's own button choice wins over the authored word."""
+    for e in events:
+        if e.guide_buttons:
+            e.buttons = tuple(e.guide_buttons)
+            e.chain, e.chain_beats = [], 0.

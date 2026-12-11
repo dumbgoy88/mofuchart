@@ -66,6 +66,7 @@ def generate_options(parser):
                         help="Vocals emphasizes syllables")
     parser.add_argument("--planner", choices=PLANNERS, default=DEFAULT_PLANNER,
                         help="Select the greedy legacy or learned two-beat slot planner")
+    parser.add_argument("--taps", type=Path, help="Tap guide JSON from the GUI Tap tab (implies --planner slots)")
     parser.add_argument("--lyrics", type=Path, help="UTF-8 lyric text for vocal transcript alignment")
     parser.add_argument("--vocal-model", help="Whisper size, Hugging Face repository, or local model directory")
     parser.add_argument("--vocal-language", help="Override detected lyric language, e.g. en or ja")
@@ -132,6 +133,12 @@ def generate_one(path: Path, args, title: str) -> Path:
         raise ValueError("--pv-id and --game-dir apply only to Mega Mix+")
     if args.note_source == "vocals" and args.separation == "hpss":
         raise ValueError("--note-source vocals requires Demucs separation")
+    guide = None
+    if getattr(args, "taps", None) is not None:
+        from .taps import TapGuide
+
+        guide = TapGuide.load(args.taps)
+        args.planner = "slots"
     slots = args.planner == "slots"
     has_lyrics_options = bool(args.lyrics or args.vocal_model or args.vocal_language)
     if args.note_source != "vocals" and has_lyrics_options and not slots:
@@ -161,7 +168,7 @@ def generate_one(path: Path, args, title: str) -> Path:
         raise ValueError(f"Output folder {folder} is a symbolic link")
     charts, style, comparison, alternatives = select_arrangement(
         analysis, args.difficulty, args.seed, weights, args.style, note_source=args.note_source,
-        planner=args.planner, levels=levels,
+        planner=args.planner, levels=levels, guide=guide,
     )
     metadata = Metadata(title, args.artist, tuple(args.composer), tuple(args.vocalist),
                         args.preview_image, args.background_image)

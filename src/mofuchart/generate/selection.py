@@ -16,9 +16,11 @@ CANDIDATE_STYLES = ("balanced", "classic-diva", "arcade", "vocal-focus", "melody
 
 
 def select_arrangement(analysis, names, seed, weights, style, *, note_source="auto",
-                       planner=DEFAULT_PLANNER, levels=None):
+                       planner=DEFAULT_PLANNER, levels=None, guide=None):
     weights = {**weights, "note_source": note_source}
-    prepared = SlotPlanner(analysis, levels or {}) if planner == "slots" else None
+    if guide is not None and guide.taps:
+        planner = "slots"  # Tap guides constrain the slot planner's cells.
+    prepared = SlotPlanner(analysis, levels or {}, guide) if planner == "slots" else None
     options = dict(planner=planner, slot_planner=prepared)
     if style != "auto":
         return (

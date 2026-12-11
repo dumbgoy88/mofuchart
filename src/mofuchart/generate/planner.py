@@ -47,6 +47,11 @@ ACTIVE_GAP_MS = (3100, 2700, 2300, 2200, 2200)
 # expectation lacks, so real rests survive.
 QUOTA_WEIGHT = .7
 QUOTA_POWER = 1.5
+# Tap guides: the target tier and above keep every tap; lower tiers prefer
+# taps and thin them with the usual per-cell quotas.
+TAP_FORCE = 25.
+TAP_BONUS = 1.
+MAX_TAP_SUBSET = 10
 
 
 @dataclass(frozen=True)
@@ -343,9 +348,27 @@ def nearest_attack(times, attacks):
     return order[nearest], abs(attacks[nearest] - times)
 
 
+def tap_patterns(tapped, covered):
+    """Every subset of each covered cell's tapped ticks, so lower tiers can thin."""
+    found = set()
+    for cell, (taps, inside) in enumerate(zip(tapped.reshape(-1, CELL), covered.reshape(-1, CELL))):
+        if not inside.any():
+            continue
+        ticks = tuple(int(tick) for tick in np.flatnonzero(taps))
+        if len(ticks) > MAX_TAP_SUBSET:
+            # Very dense cells: keep the full take and every one-note omission.
+            found.add(ticks)
+            found.update(ticks[:i] + ticks[i + 1:] for i in range(len(ticks)))
+            continue
+        for mask in range(1 << len(ticks)):
+            found.add(tuple(tick for i, tick in enumerate(ticks) if mask >> i & 1))
+    return found
+
+
 class SlotPlanner:
-    def __init__(self, analysis, levels):
+    def __init__(self, analysis, levels, guide=None):
         self.analysis = analysis
+        self.guide = guide if guide is not None and guide.taps else None
         self.grid = audio_grid(analysis.timing)
         self.features = feature_columns(self.grid, analysis, levels)
         self.design = design(self.features)
@@ -375,6 +398,16 @@ class SlotPlanner:
             attacks = [x[0] for x in analysis.stem_onsets.get(stem, ())]
             self.stem_errors[stem] = nearest_attack(self.grid.times, attacks)[1]
         self.mix_error = nearest_attack(self.grid.times, [onset.time for onset in analysis.onsets])[1]
+        self.tap_slots, self.tapped, self.covered = {}, np.zeros(len(self.times), dtype=bool), None
+        self.guide_tier = False
+        if self.guide is not None:
+            from mofuchart.taps import snap_taps
+
+            f = self.features
+            evidence = np.maximum.reduce([f[f"on_{stem}"] for stem in STEMS] + [f["syl"]])
+            self.tap_slots = snap_taps(self.guide, self.grid.times, self.grid.ticks, self.grid.periods, evidence)
+            self.tapped[list(self.tap_slots)] = True
+            self.covered = self.guide.covers(self.grid.times)
 
     def prepare(self, name, anchors, note_source):
         rules = DIFFICULTIES[name]
@@ -398,6 +431,21 @@ class SlotPlanner:
         elif note_source == "vocals":
             odds += VOCAL_BONUS * self.features["syl"]
         expected = np.where(allowed, 1 / (1 + np.exp(-odds)), 0.)
+        guided = self.guide is not None
+        if guided:
+            allowed = (allowed & ~self.covered) | self.tapped
+            keep_all = rules.rank >= self.guide.target_rank
+            self.guide_tier = keep_all
+            odds = odds + (TAP_FORCE if keep_all else TAP_BONUS) * self.tapped
+            # A tapped cell expects what this tier's model expects of the cell
+            # (at most its tap count), spread over the taps: a lower tier thins
+            # a dense take like any busy passage instead of keeping it whole.
+            cells = self.covered.reshape(-1, CELL).any(axis=1)
+            taps = self.tapped.reshape(-1, CELL).sum(axis=1)
+            target = np.minimum(expected.reshape(-1, CELL).sum(axis=1), taps)
+            share = np.where(taps > 0, target / np.maximum(taps, 1), 0.)
+            covered_expected = np.where(self.tapped.reshape(-1, CELL), share[:, None], 0.)
+            expected = np.where(cells[:, None], covered_expected, expected.reshape(-1, CELL)).ravel()
         runs, window = None, 3
         if note_source == "vocals" and self.analysis.syllables:
             # Hard and below join syllables an 8th apart; Extreme a 16th apart.
@@ -410,10 +458,15 @@ class SlotPlanner:
             patterns = vocal_patterns(max(3, int(np.ceil(rules.min_gap_ms / tick_ms - 1e-6))))
         else:
             patterns = tuple(pattern for pattern in model.patterns if usable_pattern(pattern, rules.rank))
+        gap = rules.min_gap_ms
+        peaks = [(500, rules.burst), (1000, rules.peak), (2000, round(2 * prior.peak_2s)),
+                 (4000, round(4 * prior.peak_4s))]
+        if guided:
+            # The tier's spacing and burst limits still apply: a take faster
+            # than the tier allows loses its weakest taps.
+            patterns = tuple(sorted(set(patterns) | tap_patterns(self.tapped, self.covered)))
         return TemplatePlan(
-            self.times, odds, allowed, patterns, rules.min_gap_ms,
-            [(500, rules.burst), (1000, rules.peak), (2000, round(2 * prior.peak_2s)),
-             (4000, round(4 * prior.peak_4s))],
+            self.times, odds, allowed, patterns, gap, peaks,
             support=self.support, active_gap=ACTIVE_GAP_MS[rules.rank], expected=expected,
             runs=runs, quota_window=window,
         )
@@ -459,5 +512,18 @@ class SlotPlanner:
                 pitch=analysis.melody_at(time + .064), accent=.72 * evidence["drums"] + .28 * evidence["bass"],
                 gesture_start=bool(syllable is not None and analysis.syllables[syllable].phrase_edge),
                 source=source, ternary=slot // TICKS in triplets, melodic_attack=evidence["other"],
-                syllable_index=syllable,
+                syllable_index=syllable, **self.guide_fields(slot),
             )
+
+    def guide_fields(self, slot):
+        index = self.tap_slots.get(int(slot))
+        if index is None:
+            return {}
+        from mofuchart.taps import hold_ms
+
+        if not self.guide_tier:
+            # Lower tiers thin the take and author their own simpler buttons.
+            return dict(tapped=True)
+        tap = self.guide.taps[index]
+        return dict(tapped=True, guide_buttons=tap.buttons if self.guide.use_buttons else (),
+                    guide_hold=hold_ms(tap, float(self.grid.periods[slot])) or -1)
