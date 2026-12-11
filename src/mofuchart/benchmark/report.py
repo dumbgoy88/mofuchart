@@ -152,7 +152,7 @@ def aggregate_lines(aggregate):
         lines.extend([f"## {split.title()}", "",
                       f"Tempo agreement at ±1% was {totals['exact']}/{totals['songs']} at the PV DB rate "
                       f"and {totals['octave']}/{totals['songs']} including half/double tempo. "
-                      f"{totals['overrides']} charting inputs used an audio-supported PV DB override.",
+                      f"Audio-supported PV DB overrides totaled {totals['overrides']}.",
                       "", "### Hard DSC alignment", "",
                       "| Audio evidence | Songs | Median absolute (ms) | Median p90 (ms) | Median signed (ms) | Within 20 ms |",
                       "| --- | ---: | ---: | ---: | ---: | ---: |", *alignment_lines(group["alignment"]),
