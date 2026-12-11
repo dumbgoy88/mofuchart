@@ -223,6 +223,7 @@ def build_parser():
     port.add_argument("--mm-pv-id", type=int, help="Source PV ID in the official catalog or selected mod")
     port.add_argument("--mod-dir", type=Path, help="Read a local DivaModLoader mod folder")
     port.add_argument("--out", required=True, type=Path)
+    port.add_argument("--song-name", help="Song list title for the Vita (default: the source's romaji, else its title)")
     megamix_export_options(port)
     vita_export_options(port, required=True)
     merger = commands.add_parser("merge-diva-f", help="Merge Vita overrides against a loose base ROM")
@@ -295,6 +296,7 @@ def main(argv=None) -> int:
                     raise ValueError("Select an official song with --mm-pv-id or supply --mod-dir")
                 result = megamix_to_f.convert(
                     args.out, mm_pv_id=args.mm_pv_id, mod_dir=args.mod_dir, game_dir=args.game_dir, pv_id=args.pv_id,
+                    song_name=args.song_name,
                     pv_db=args.pv_db, layout=args.layout or "rom-patch", title_id=args.title_id,
                     unlock_record=args.unlock_record, fill_difficulties=args.fill_difficulties or "copy",
                 )

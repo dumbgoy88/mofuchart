@@ -93,10 +93,11 @@ def test_cli_converts_included_mod(tmp_path, monkeypatch, capsys):
                         lambda path: np.zeros((len(samples), 2), dtype=np.float32))
     out = tmp_path / "output" / "test"
     assert main(["convert-megamix-to-f", "--mod-dir", str(mod), "--pv-id", "710", "--pv-db", str(base),
-                 "--out", str(out), "--fill-difficulties", "none"]) == 0
+                 "--out", str(out), "--fill-difficulties", "none", "--song-name", "Kataomoi Samba"]) == 0
     result = out / "PCSE00326/rom_patch/rom"
     db = (result / "pv_db.txt").read_text()
     assert "pv_710.performer.0.chara=LUK" in db
+    assert "pv_710.song_name=Kataomoi Samba" in db
     assert "pv_710.difficulty.extreme.level=17" in db
     assert len(inspect_dsc((result / "script/pv710/pv_710_extreme.dsc").read_bytes())) == 4
     info = sf.info(result / "sound/song/pv_710.ogg")

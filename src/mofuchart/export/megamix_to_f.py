@@ -111,7 +111,7 @@ def _counts(counts) -> str:
 
 def convert(
     output: Path, *, mm_pv_id: int | None, mod_dir: Path | None = None, game_dir: Path | None = None,
-    **vita_options,
+    song_name: str | None = None, **vita_options,
 ) -> ExportResult:
     pv_id = mm_pv_id
     game = game_directory(game_dir) if game_dir is not None or mod_dir is None else None
@@ -181,6 +181,6 @@ def convert(
         song = Song(fields.get("song_name", f"PV {pv_id}"), fields.get("songinfo.music", ""), "", bpm,
                     source, duration, min(round(preview * 1000), math.ceil(duration * 1000) - 1), (),
                     tuple(report.chart for report in reports), vocals=vocals,
-                    romanized_title=fields.get("song_name_ro", ""))
+                    romanized_title=song_name or fields.get("song_name_ro", ""))
         result = diva_f.export_model(song, output, stock_pv=stock_pv, **vita_options)
     return replace(result, warnings=(*warnings, *result.warnings))
