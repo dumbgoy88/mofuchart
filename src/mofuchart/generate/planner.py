@@ -13,7 +13,7 @@ from mofuchart.priors import PRIORS
 
 from .models import Event
 from .slot_features import (CELL, FEATURE_NAMES, NO_SYLLABLES, STEMS, TICKS, design, feature_columns,
-                            grid_from_beats, snap_strength, syllable_times)
+                            grid_from_beats, syllable_times)
 
 PLANNERS = ("legacy", "slots")
 DEFAULT_PLANNER = "legacy"
@@ -98,22 +98,52 @@ def audio_grid(timing):
 
 
 # Vocal-led charts put a note on every sung syllable (playtest: "every
-# syllable of every vocal should be a note"). Cells may use any of the 12
-# ticks so a flow ahead of or behind the beat stays where it is sung; each
-# tier is limited only by its minimum gap, converted to ticks.
+# syllable of every vocal should be a note"). Each syllable is quantized to
+# the 16th grid, as an official charter would: a singer's natural timing
+# scatters about 25 ms around the grid, and charting the raw attacks sounds
+# off the beat (doggirl playtest). Each tier is limited only by its minimum
+# gap, converted to ticks.
 SYLLABLE_FORCE = 25.
+VOCAL_LATTICE = (0, 3, 6, 9)
+QUANTIZE_LIMIT = .065
 
 
 @cache
-def vocal_patterns(spacing):
+def vocal_patterns(spacing, lattice=VOCAL_LATTICE):
+    ticks = [tick for tick in range(CELL) if tick % TICKS in lattice]
     found = []
 
     def extend(pattern, start):
         found.append(tuple(pattern))
-        for tick in range(start, CELL):
-            extend(pattern + [tick], tick + spacing)
+        for i in range(start, len(ticks)):
+            if not pattern or ticks[i] - pattern[-1] >= spacing:
+                extend(pattern + [ticks[i]], i + 1)
     extend([], 0)
     return tuple(found)
+
+
+def quantize_syllables(times, syllables, lattice=VOCAL_LATTICE, limit=QUANTIZE_LIMIT):
+    """Give each syllable its own grid slot, in sung order.
+
+    A syllable whose nearest slot is taken moves to the next free slot if it
+    stays within `limit`; otherwise it is dropped (two syllables cannot share
+    one note).
+    """
+    candidates = np.flatnonzero(np.isin(np.arange(len(times)) % CELL % TICKS, lattice))
+    slots = np.full(len(syllables), -1)
+    if not len(candidates):
+        return slots
+    slot_times = times[candidates]
+    previous = -1
+    for i, time in enumerate(syllables):
+        j = int(np.clip(np.searchsorted(slot_times, time), 1, len(slot_times) - 1))
+        j -= abs(slot_times[j - 1] - time) <= abs(slot_times[j] - time)
+        if j <= previous:
+            j = previous + 1
+        if j < len(slot_times) and abs(slot_times[j] - time) <= limit:
+            slots[i] = candidates[j]
+            previous = j
+    return slots
 
 
 def usable_pattern(pattern, rank):
@@ -336,10 +366,10 @@ class SlotPlanner:
                         & (f["lv_drums"] + f["lv_other"] + f["lv_bass"] >= 2.)))
         self.support &= np.isin(self.grid.ticks % TICKS, (0, 6))
         self.syllable_times = syllable_times(analysis)
-        self.syllable_ticks = snap_strength(self.grid.times, self.grid.ticks, self.syllable_times,
-                                            np.ones(len(self.syllable_times)), tuple(range(TICKS)), .06, .028)
+        self.syllable_slots = quantize_syllables(self.grid.times, self.syllable_times)
+        self.syllable_ticks = np.zeros(len(self.grid.times))
+        self.syllable_ticks[self.syllable_slots[self.syllable_slots >= 0]] = 1.
         self.syllable, self.syl_error = nearest_attack(self.grid.times, self.syllable_times)
-        self.exact_vocals, self.min_gap = False, 0
         self.stem_errors = {}
         for stem in STEMS:
             attacks = [x[0] for x in analysis.stem_onsets.get(stem, ())]
@@ -349,8 +379,6 @@ class SlotPlanner:
     def prepare(self, name, anchors, note_source):
         rules = DIFFICULTIES[name]
         model = self.models[name]
-        self.exact_vocals = note_source == "vocals" and bool(self.analysis.syllables)
-        self.min_gap = rules.min_gap_ms
         if name not in self.base_scores:
             logits = (self.design @ model.full if self.analysis.syllables
                       else self.design[:, NO_SYLLABLES] @ model.no_syllables)
@@ -390,53 +418,27 @@ class SlotPlanner:
             runs=runs, quota_window=window,
         )
 
-    def exact_times(self, chosen, syllables):
-        """Move syllable notes onto the measured vocal attack (vocal-led charts).
-
-        A flow that lands a little ahead of or behind the beat would otherwise
-        be charted on the grid, where the kick and hi-hat sit.
-        """
-        times = self.times[chosen].astype(int).copy()
-        if not self.exact_vocals:
-            return times
-        measured = np.rint(self.syllable_times * 1000).astype(int)
-        targets = times.copy()
-        for order, slot in enumerate(chosen):
-            index = syllables.get(int(slot))
-            if index is not None and abs(int(measured[index]) - times[order]) <= 50:
-                targets[order] = measured[index]
-        # Accept a move only if it keeps the tier's gap to the previous final
-        # time and to the next note wherever that note may end up.
-        for order in range(len(times)):
-            if targets[order] == times[order]:
-                continue
-            before = times[order - 1] if order else -10 ** 9
-            after = min(times[order + 1], targets[order + 1]) if order + 1 < len(times) else 10 ** 9
-            if targets[order] - before >= self.min_gap and after - targets[order] >= self.min_gap:
-                times[order] = targets[order]
-        return times
-
     def events(self, chosen):
         sections, clusters, bars, phases, bar_starts = self.positions
         analysis = self.analysis
-        slots_by_syllable = {}
+        chosen_set = {int(slot) for slot in chosen}
+        # Quantized syllables keep their own slot; others match within 50 ms.
+        syllables = {int(slot): index for index, slot in enumerate(self.syllable_slots) if int(slot) in chosen_set}
+        claimed = set(syllables.values())
         for slot in chosen:
-            index = self.syllable[slot]
-            if index < 0 or self.syl_error[slot] > .05:
-                continue
-            previous = slots_by_syllable.get(index)
-            if previous is None or self.syl_error[slot] < self.syl_error[previous]:
-                slots_by_syllable[index] = slot
-        syllables = {slot: int(index) for index, slot in slots_by_syllable.items()}
+            index = int(self.syllable[slot])
+            if (int(slot) not in syllables and index >= 0 and index not in claimed
+                    and self.syl_error[slot] <= .05):
+                syllables[int(slot)] = index
+                claimed.add(index)
         triplets = {slot // TICKS for slot in chosen if slot % TICKS in (4, 8)}
-        output_times = dict(zip(chosen.tolist() if hasattr(chosen, "tolist") else chosen,
-                                self.exact_times(np.asarray(chosen), syllables)))
         for slot in chosen:
             time, period = self.grid.times[slot], self.grid.periods[slot]
             evidence = {stem: float(self.features[f"on_{stem}"][slot]) for stem in STEMS}
             syllable = syllables.get(slot)
             if syllable is not None:
-                source, error = "vocals", self.syl_error[slot]
+                source = "vocals"
+                error = abs(self.grid.times[slot] - self.syllable_times[syllable])
                 evidence["vocals"] = analysis.syllables[syllable].confidence
             else:
                 source = max(evidence, key=evidence.get)
@@ -450,7 +452,7 @@ class SlotPlanner:
                 elif not np.isfinite(error):
                     error = self.mix_error[slot]
             yield Event(
-                int(output_times[int(slot)]), (slot % TICKS) / TICKS, float(bar_starts[slot]),
+                int(self.times[slot]), (slot % TICKS) / TICKS, float(bar_starts[slot]),
                 (int(clusters[slot]), max(0, int(bars[slot]))), int(phases[slot]), int(sections[slot]),
                 max(evidence.values()), float(min(error, 1.)), evidence["vocals"],
                 beat=float(self.grid.beats[slot]), period=1000 * float(period),
