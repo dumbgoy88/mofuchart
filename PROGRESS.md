@@ -2,6 +2,12 @@
 
 The CLI generates a native Project Heartbeat song folder with five charted difficulties, converted local audio, Markdown and JSON reports, and a text "listen" grid per difficulty. It supports cached analysis, BPM and offset overrides, eight charting styles with automatic selection, deterministic seeds, batch generation, validation, an officialness evaluator calibrated on 1,054 official Mega Mix+ charts, **EXPERIMENTAL** Mega Mix+ and PPD exports, editable-library installation, safe uninstall, and Steam discovery.
 
+## Learned slot planner
+
+`--planner slots` scores syllables, stem attacks, energy and their context on the audio-derived beat grid. Each tier selects two-beat templates, checks playability across joins and adjusts the note budget against its star window. Repeated sections share evidence by bar, and the upper tier can reuse lower-tier slots. The vocals setting adds syllable emphasis while keeping accompaniment available through breaks. The fitted model includes a variant for analyses without syllables.
+
+The local fit used 18 benchmark dev recordings and 24 additional official recordings. Nine held-out recordings met the model calibration grid threshold. The separate generator comparison uses all 30 benchmark songs. [Slot planner benchmark](docs/research/slot_planner_results.md)
+
 ## Official-song benchmark
 
 `mofuchart benchmark` runs both note-source modes against 139 official charts from 30 local Mega Mix+ songs. The 20-song development set and 10-song holdout are fixed. The benchmark reads the Steam archives in place and stores extracted audio, analysis caches, and per-song reports under `~/.cache/mofuchart-research/`. The report includes onset and rest agreement, density and flow metrics, and bar strips that show where each chart places actions alongside measured voice activity, stem energy, and candidate counts. In the original holdout baseline, Hard vocals mode measured 13.93 pauses/min and 0.70 jump versus official 5.91 and 0.48. Hard auto measures 7.10 and 0.55, with a 1.81 s median longest gap versus 4.98 s official. The warmed full run took 94 s and the dev rerun took 155 s. [Benchmark baseline](docs/research/benchmark_baseline.md)

@@ -32,6 +32,8 @@ done
 
 Both commands auto-detect the installation or accept `--game-dir`. Training accepts `--prepare-only` to warm the shared cache, `--cached-only` for a staged fit, and `--output` for a separate model file. Keep corpus audio and per-song comparisons in the research cache. `tests/test_slot_planner.py` covers feature order, mixed-tempo cell phase, template selection and joins, burst repair, evidence-supported gap repair, repeated-section blending, the beta loop and the bundled model.
 
+Use `--additional 24` to rebuild the bundled fit. The local song comparisons in `output/planner-review/` use automatic audio timing, Whisper large-v3 and both note-source modes. The doggirl review uses the local lyric text from the acceptance run below. The comparison reads the installed editor charts and verifies their checksums before and after generation.
+
 `tests/test_vocal_source.py` uses a synthetic vowel envelope and stem attacks to verify gain-independent gating with hysteresis, weak echo and unpitched drum rejection, and quarter-grid accompaniment fills in extended vocal gaps. It also checks Hard's one-face phrases, nested anchors, and source alignment on the five-tier ladder. The full suite passed 58 tests with Python 3.12, ffmpeg, both extras, and `QT_QPA_PLATFORM=offscreen`.
 
 `tests/test_syllables.py` synthesizes pitched vowels with short gaps, legato glides, and an exponential reverb tail. It checks known and imprecise word spans, acoustic-only detection, melisma duration, lyric alignment, Japanese morae, analysis-cache keys, eighth-note Hard, and the syllable metrics. The Whisper tests use an in-memory stand-in and verify mono float32 PCM at 16 kHz. The full headless suite passed 67 tests.

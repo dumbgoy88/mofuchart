@@ -11,7 +11,7 @@ TICKS = 12
 CELL = 2 * TICKS
 STEMS = ("drums", "bass", "other", "vocals")
 GRID_CLASSES = ("beat", "eighth", "sixteenth", "triplet", "other_tick")
-EVIDENCE = ("syl", "syl_ws", "syl_st", "syl_sus", *(f"on_{stem}" for stem in STEMS), "drum_melody")
+EVIDENCE = ("syl", "syl_ws", "syl_st", "syl_sus", "syl8", *(f"on_{stem}" for stem in STEMS), "drum_melody")
 LEVELS = (*(f"lv_{stem}" for stem in STEMS), "vact", "silent")
 CONTEXT = ("syl_dens", "drum_dens", "oth_dens", "syl_wide", "energy", "phrase_start")
 FEATURE_NAMES = (
@@ -61,19 +61,53 @@ def nearest_strength(times, attacks, strengths, tolerance, *, periods=None):
     return np.where(error < tolerance, weight * np.exp(-.5 * (error / (tolerance / 2)) ** 2), 0.).max(axis=0)
 
 
+SYLLABLE_SIGMA = .028  # Estimated syllable onsets scatter by about 20-45 ms.
+SYLLABLE_LIMIT = .060
+
+
+def snap_strength(times, ticks, attacks, strengths, lattice, limit, sigma):
+    """Give each attack to its single nearest slot on `lattice` (ticks within a beat).
+
+    Syllable estimates are too imprecise for the stem-onset tolerance (0.6 of a
+    tick, 16 ms at 188 BPM), which loses most syllables in fast songs. Each
+    syllable instead claims exactly one slot, so it never votes twice.
+    """
+    result = np.zeros(len(times))
+    candidates = np.flatnonzero(np.isin(ticks % TICKS, lattice))
+    if not len(attacks) or not len(candidates):
+        return result
+    attacks, strengths = np.asarray(attacks, dtype=float), np.asarray(strengths, dtype=float)
+    slot_times = times[candidates]
+    right = np.clip(np.searchsorted(slot_times, attacks), 1, len(slot_times) - 1)
+    left = right - 1
+    nearest = np.where(abs(slot_times[left] - attacks) <= abs(slot_times[right] - attacks), left, right)
+    error = abs(slot_times[nearest] - attacks)
+    use = error < limit if np.ndim(limit) == 0 else error < np.asarray(limit)[candidates[nearest]]
+    np.maximum.at(result, candidates[nearest[use]],
+                  strengths[use] * np.exp(-.5 * (error[use] / sigma) ** 2))
+    return result
+
+
 def feature_columns(grid, analysis, levels):
     times, periods = grid.times, grid.periods
     tolerance = np.minimum(.045, periods / TICKS * .6)
     result = {"tick": grid.ticks}
     syllables = analysis.syllables or []
     syllable_times = [s.time for s in syllables]
+    fine = (0, 3, 4, 6, 8, 9)
     for name, strengths in (
         ("syl", np.ones(len(syllables))), ("syl_ws", [s.word_start for s in syllables]),
         ("syl_st", [s.stressed for s in syllables]),
     ):
-        result[name] = nearest_strength(times, syllable_times, strengths, tolerance)
-    result["syl_sus"] = nearest_strength(times, syllable_times, [s.sustain for s in syllables], tolerance,
-                                         periods=periods)
+        result[name] = snap_strength(times, grid.ticks, syllable_times, strengths, fine,
+                                     SYLLABLE_LIMIT, SYLLABLE_SIGMA)
+    result["syl_sus"] = snap_strength(times, grid.ticks, syllable_times,
+                                      [min(s.sustain / 0.5, 4) / 4 for s in syllables], fine,
+                                      SYLLABLE_LIMIT, SYLLABLE_SIGMA)
+    # Where a syllable falls on a 16th, an official Hard usually keeps it on
+    # the nearest 8th. Measure that collapse explicitly (up to a 16th away).
+    result["syl8"] = snap_strength(times, grid.ticks, syllable_times, np.ones(len(syllables)), (0, 6),
+                                   periods / 4 + .012, 2 * SYLLABLE_SIGMA)
 
     for stem in STEMS:
         attacks = np.asarray(analysis.stem_onsets.get(stem, ()), dtype=float).reshape(-1, 2)

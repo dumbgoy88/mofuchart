@@ -20,6 +20,19 @@ VOCAL_BONUS = 1.4
 NESTING_BONUS = (0., .35, 1.30, .75, .85)
 MAX_LOG_ODDS = np.log(9999.)
 ACTIVE_GAP_MS = (3100, 2700, 2300, 2200, 2200)
+# A global log-odds threshold thins a song by deleting its weakest slots
+# first. When the star window cuts the model's expected count (a 188 BPM
+# remix: about 730 expected Hard notes, 420-490 allowed), whole passages of
+# moderately likely slots (a busy instrumental drop) vanish while sung lines
+# keep every strong slot: "waiting, then a spasm of notes". Instead, each
+# cell gets a quota of scale x its expected count (smoothed over three cells),
+# and the star loop tunes the scale. Slot log-odds still choose positions.
+# Official-song holdout at the official count (weight, power): (0.7, 1.5) keeps
+# pauses/min at official levels (Hard 6.0 vs 6.1) for about -2 F1 points vs a
+# global threshold. Power > 1 restores some of the contrast that the smooth
+# expectation lacks, so real rests survive.
+QUOTA_WEIGHT = .7
+QUOTA_POWER = 1.5
 
 
 @dataclass(frozen=True)
@@ -33,7 +46,7 @@ class TierModel:
 @cache
 def load_model():
     data = json.loads(files("mofuchart").joinpath("models", "slot_model.json").read_text(encoding="utf-8"))
-    if (data["version"] != 1 or tuple(data["feature_names"]) != FEATURE_NAMES
+    if (data["version"] != 2 or tuple(data["feature_names"]) != FEATURE_NAMES
             or data["no_syllables_features"] != [FEATURE_NAMES[i] for i in NO_SYLLABLES]):
         raise ValueError("The bundled slot model has an incompatible feature schema")
     tiers = {}
@@ -88,7 +101,8 @@ def usable_pattern(pattern, rank):
 class TemplatePlan:
     """Prepare cell scores and a minimum-gap transition mask once per tier."""
 
-    def __init__(self, times, log_odds, allowed, patterns, gap, peaks, *, support=None, active_gap=None):
+    def __init__(self, times, log_odds, allowed, patterns, gap, peaks, *, support=None, active_gap=None,
+                 expected=None, quota_weight=QUOTA_WEIGHT):
         self.times = times
         self.log_odds = log_odds
         self.peaks = [(gap, 1), *peaks]
@@ -111,6 +125,13 @@ class TemplatePlan:
             if len(pattern) >= 2:
                 self.feasible[:, index] &= (np.diff(cells[:, pattern], axis=1) >= gap).all(axis=1)
         self.scores = log_odds.reshape(-1, CELL) @ self.members.T
+        self.quota = None
+        if expected is not None and len(self.scores):
+            per_cell = np.where(allowed, expected, 0.).reshape(-1, CELL).sum(axis=1)
+            self.quota = np.convolve(np.pad(per_cell, 1, mode="edge"), np.full(3, 1 / 3), "valid")
+            mean = self.quota[self.quota > 0].mean() if (self.quota > 0).any() else 1.
+            self.quota = mean * (self.quota / mean) ** QUOTA_POWER
+            self.quota_weight = quota_weight
         # The transition depends only on the next first tick. Factor the mask
         # by that tick to avoid a quadratic template-by-template DP.
         self.first_bins, self.first_index = np.unique(np.where(active, self.first, CELL), return_inverse=True)
@@ -123,7 +144,13 @@ class TemplatePlan:
     def path(self, beta, feasible):
         if not len(self.scores):
             return np.array([], dtype=int)
-        scores = np.where(feasible, self.scores + beta * self.counts, -np.inf)
+        if self.quota is None:
+            scores = self.scores + beta * self.counts
+        else:
+            # beta is the log of the quota scale, so it stays monotone for the star loop.
+            target = np.exp(beta) * self.quota
+            scores = self.scores - self.quota_weight * (self.counts[None, :] - target[:, None]) ** 2
+        scores = np.where(feasible, scores, -np.inf)
         best = scores[0]
         back = np.empty((len(scores), len(self.first_bins)), dtype=int)
         columns = np.arange(len(self.first_bins))
@@ -274,6 +301,7 @@ class SlotPlanner:
             logits = (self.design @ model.full if self.analysis.syllables
                       else self.design[:, NO_SYLLABLES] @ model.no_syllables)
             self.base_scores[name] = blend_repeats(np.clip(logits, -MAX_LOG_ODDS, MAX_LOG_ODDS), self.repeats)
+        expected = 1 / (1 + np.exp(-self.base_scores[name]))
         odds = self.base_scores[name].copy()
         if note_source == "vocals":
             odds += VOCAL_BONUS * self.features["syl"]
@@ -284,7 +312,7 @@ class SlotPlanner:
             self.times, odds, self.allowed, patterns, rules.min_gap_ms,
             [(500, rules.burst), (1000, rules.peak), (2000, round(2 * prior.peak_2s)),
              (4000, round(4 * prior.peak_4s))],
-            support=self.support, active_gap=ACTIVE_GAP_MS[rules.rank],
+            support=self.support, active_gap=ACTIVE_GAP_MS[rules.rank], expected=expected,
         )
 
     def events(self, chosen):

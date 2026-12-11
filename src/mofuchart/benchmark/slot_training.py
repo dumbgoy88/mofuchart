@@ -117,7 +117,7 @@ def reference_grid_metrics(rows, name, weights, columns, patterns):
             continue
         odds = np.clip(row.matrix[:, columns] @ weights, -MAX_LOG_ODDS, MAX_LOG_ODDS)
         slots = np.arange(len(labels)) * row.period / TICKS
-        planner = TemplatePlan(slots, odds, np.ones(len(labels), dtype=bool), patterns, 0., [])
+        planner = TemplatePlan(slots, odds, np.ones(len(labels), dtype=bool), patterns, 0., [], expected=expit(odds))
         low, high = -12., 12.
         for _ in range(15):
             beta = (low + high) / 2
@@ -171,7 +171,7 @@ def train(rows, output: Path, model, limit):
                            holdout_reference_grid=planned)
         print(f"{name}: {len(dev)} training, {len(test)} held out, {len(templates)} templates, {metrics}", flush=True)
     data = {
-        "version": 1, "feature_names": FEATURE_NAMES, "no_syllables_features": [FEATURE_NAMES[i] for i in NO_SYLLABLES],
+        "version": 2, "feature_names": FEATURE_NAMES, "no_syllables_features": [FEATURE_NAMES[i] for i in NO_SYLLABLES],
         "date": datetime.now(timezone.utc).date().isoformat(), "analysis_version": VERSION, "whisper": Path(model).name,
         "training_songs": len(training), "holdout_songs": len(holdout), "additional_limit": limit,
         "training_splits": dict(Counter(row.split for row in training)),
