@@ -53,7 +53,7 @@ uv run --locked --extra gui --extra demucs --extra lyrics mofuchart analyze \
   '/home/dumbgoy/無重力で（ね！）- 惑世いと (Music Video) [UmSQgsqDb5g].opus' --separation demucs
 ```
 
-Expect a single tempo for each song, 188.000 BPM for doggirl anthem and 135.000 BPM for 無重力で（ね！）. Doggirl anthem's first nonnegative downbeat should be near 320 ms. The first printed tempo start can be one bar earlier.
+Expect a single tempo for each song, 188.000 BPM for doggirl anthem and 135.000 BPM for 無重力で（ね！）. Doggirl anthem's first nonnegative downbeat should be near 320 ms. Use `--json` to see the downbeat list. The first printed tempo start can be one bar earlier.
 
 The official-song benchmark fits the phase of each track's PV DB tempo to the official action times at ±12 ms. It reports the tempo ratio and the percentage of unique Hard and Extreme actions within ±30 ms of the raw audio grid's 16th or triplet slots. The compensated score shows the best share after applying one constant shift to the official times within ±35 ms. The grid audit uses the audio analysis before any benchmark-only PV DB override. Keep detailed per-song results in the local research cache.
 

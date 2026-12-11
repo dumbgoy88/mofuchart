@@ -141,15 +141,15 @@ def test_raw_grid_audit_uses_all_reference_tiers_and_bounded_constant_offset():
     timing = TimingMap(120., beats.tolist(), beats[::4].tolist(), [TempoSegment(0., 120.)], 4, 1.)
     hard = beats[:-1] + .027 + beat / 4
     extreme = beats[:-1] + .027 + beat / 3
-    # A 32 ms phase mismatch exceeds the threshold in the early part of
-    # each beat, and the constant correction also handles triplet slots.
-    early = beats[:-1] - .032
-    report = grid_audit({"easy": early[early > 0] + .059, "hard": hard, "extreme": extreme}, timing, 120.)
+    # The Easy outlier counts toward the reference phase fit but is
+    # excluded from the Hard/Extreme lattice comparison.
+    report = grid_audit({"easy": np.array([.235]), "hard": hard, "extreme": extreme}, timing, 120.)
     assert report["tempo_ratio"] == 1.
-    assert report["official_fit_within_12ms"] == 1.
+    assert report["official_fit_within_12ms"] == (len(hard) + len(extreme)) / (len(hard) + len(extreme) + 1)
     assert report["on_lattice_within_30ms"] == 1.
 
-    report = grid_audit({"hard": early[early > 0]}, timing, 120.)
+    early = beats[1:-1] - .032
+    report = grid_audit({"hard": early}, timing, 120.)
     assert report["on_lattice_within_30ms"] == 0.
     assert report["on_lattice_after_offset"] == 1.
     assert report["official_offset_ms"] == -2
