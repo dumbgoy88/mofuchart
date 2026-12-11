@@ -17,6 +17,10 @@ uv run --locked --extra gui --extra demucs --extra lyrics mofuchart benchmark \
 
 Use `--split dev` during development, `--split holdout` for the held-out check, and `--songs 1,10` to run a subset of the selected split. `--prepare-only` warms the research cache. The benchmark defaults to CPU Demucs, Whisper `small`, style selection `auto`, and seed 0. Cold runs serialize the peak-memory pitch analysis stage while other workers separate, transcribe, or chart their songs. Increase `--jobs` for warmed reruns. The command prints the local report path under `~/.cache/mofuchart-research/benchmark/`.
 
+## Tap guides
+
+`tests/test_taps.py` checks press pairing, chords, slowed-playback time mapping, calibration, retaking a range, JSON round trips, and snapping (sounding 16ths, take spacing, no shared slots). `tests/test_tapping_gui.py` drives the Tap tab offscreen without playing audio: clock jitter, a half-speed take with latency correction and per-song saving, undo, calibration, and painting. `tests/conftest.py` keeps the forced-alignment model out of unit tests. Controller input was not tested with hardware.
+
 ## Slot planner
 
 Rebuild the bundled model from the local Mega Mix+ installation and run both planners on the same audio-derived timing map.

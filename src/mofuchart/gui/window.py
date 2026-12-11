@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from . import backend
 from .preview import Preview
+from .tapping import TapPage
 from .style import Cover, Mascot, apply_theme, puppy_icon
 from .timeline import Timeline, timestamp
 from .worker import Job
@@ -168,6 +169,9 @@ class MainWindow(QMainWindow):
         self.cache_page = self.build_cache()
         self.tabs.addTab(self.studio, "Song studio")
         self.tabs.addTab(scrollable(self.preview), "Preview")
+        self.tap_page = TapPage(self.settings)
+        self.tap_page.generate_requested.connect(self.generate_with_taps)
+        self.tabs.addTab(self.tap_page, "Tap")
         self.tabs.addTab(self.export_page, "Export && report")
         self.tabs.addTab(self.queue_page, "Queue && history")
         self.tabs.addTab(self.cache_page, "Analysis cache")
@@ -562,6 +566,7 @@ class MainWindow(QMainWindow):
             self.profile.currentData(), {key: slider.value() / 100 for key, slider in self.sliders.items()},
             seed, bpm, offset, self.format.currentData(), self.note_source.currentData(),
             self.lyrics.text().strip(), self.vocal_model.text().strip(), self.vocal_language.text().strip(),
+            str(taps) if (taps := self.tap_page.guide_path()) else "",
         )
 
     def restore_options(self, options):
@@ -634,6 +639,7 @@ class MainWindow(QMainWindow):
     def select_audio(self, path):
         self.audio_path = path
         self.media = None
+        self.tap_page.set_song(path)
         self.audio_label.setText(path.name)
         self.audio_label.setToolTip(str(path))
         self.cover.set_image(None)
@@ -678,6 +684,7 @@ class MainWindow(QMainWindow):
 
     def audio_ready(self, media):
         self.set_media(media, reset=self.media is None)
+        self.tap_page.set_media(media)
         self.mascot.set_state("idle")
         self.wave_time.setText(timestamp(self.waveform.track.position))
         self.set_status(f"Audio ready · {timestamp(media.timeline.duration)}")
@@ -702,6 +709,12 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         ) == QMessageBox.StandardButton.Discard
+
+    def generate_with_taps(self):
+        if not self.tap_page.guide_path():
+            self.set_status("Tap some notes first, and keep 'Use taps when generating' checked.")
+            return
+        self.generate()
 
     def generate(self):
         if self.job or not self.audio_path or not self.confirm_discard():
@@ -1301,6 +1314,7 @@ class MainWindow(QMainWindow):
                 self.cancel_job()
             event.ignore()
         elif self.confirm_discard():
+            self.tap_page.shutdown()
             self.preview.audio.stop()
             self.preview.video.stop()
             event.accept()

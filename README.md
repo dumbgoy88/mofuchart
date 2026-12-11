@@ -47,6 +47,14 @@ The screenshots use a synthesized test song.
 
 **Regenerate a section.** Pick a section from the list or click its band on the timeline, choose a style, seed, and density, and press **Regenerate section**. Only that time range changes. Notes you added, moved, retimed, or deleted are marked and kept; clear **Keep my edits** to replace them too. New notes that would collide with kept ones are left out, and the status line says how many. This needs the original audio file. For a CLI export, load that audio in Song studio first; weight flags passed to the CLI are not recorded, so the section uses the style's own weights.
 
+**Tap.** Chart a song yourself where the automatic chart gets it wrong. Press **Calibrate…** once and tap any button on each metronome click, so your reaction delay is removed from every tap. Then click a spot on the bar under the lane, choose a speed (100, 75, 60 or 50%, pitch kept), press **Tap from here**, and tap along:
+
+- W A S D, I J K L or the arrow keys enter △ □ × ○. Space lets MofuChart choose the button.
+- A controller works through SDL (`pygame-ce`, part of the `gui` extra): face buttons and the d-pad enter △ □ × ○ by position (north, west, south, east). Shoulder buttons and triggers are automatic.
+- Press two buttons together for a multi. Hold a button for a hold note. Esc stops.
+
+Each take replaces the taps in the range it covered. **Undo take** restores the previous taps. Taps are saved per audio file under `~/.local/share/mofuchart/taps/`. **Generate with taps** charts with the slot planner. Each tap snaps to the nearest 16th or triplet slot that has a sound, keeping the spacing between your taps. In tapped ranges, only tapped slots get notes. The chosen difficulty and every one above it keep every tap that fits the tier's speed limits, with your buttons, multis and holds. Lower difficulties thin your taps and choose their own buttons. Untapped parts stay automatic. The CLI accepts the same file with `mofuchart generate … --taps FILE`.
+
 **Export & report.** This tab shows the officialness score for each difficulty and the Extreme candidate comparison from `quality.json`. **Use selected as Extreme** replaces the Extreme chart only; the other difficulties stay as generated. You can also validate, convert to the experimental formats, and install to Project Heartbeat. Project Heartbeat is the verified format. Installing a Mega Mix+ mod is done from the CLI.
 
 The studio keeps its edit marks and generation settings, including the path of your source audio, in `mofuchart-studio.json` inside the export folder. Install and format conversion leave that file out. Remove it before sharing a folder by hand.

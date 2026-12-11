@@ -8,6 +8,10 @@ The CLI generates a native Project Heartbeat song folder with five charted diffi
 
 The local fit used 18 benchmark dev recordings and 24 additional official recordings. Nine held-out recordings met the model calibration grid threshold. The separate generator comparison uses all 30 benchmark songs. [Slot planner benchmark](docs/research/slot_planner_results.md)
 
+## Tap guides
+
+The GUI **Tap** tab records the notes a player taps along to the song, at full or reduced speed, from the keyboard or a controller (SDL via `pygame-ce`, polled on a background thread without a window). A metronome calibration removes the player's delay, measured through the same audio output. The playback clock is a median fit of the player's position reports to the wall clock. `mofuchart.taps` pairs presses with releases, merges presses within 35 ms into multis, and snaps taps to unique 16th or triplet slots near a sound. Inside covered ranges the slot planner allows only tapped slots. The target tier and above keep every tap within tier limits, with the player's buttons, multis and holds. Lower tiers get the model's own per-cell quota spread over the taps, so they thin a dense take like any busy passage.
+
 ## Official-song benchmark
 
 `mofuchart benchmark` runs both note-source modes against 139 official charts from 30 local Mega Mix+ songs. The 20-song development set and 10-song holdout are fixed. The benchmark reads the Steam archives in place and stores extracted audio, analysis caches, and per-song reports under `~/.cache/mofuchart-research/`. The report includes onset and rest agreement, density and flow metrics, and bar strips that show where each chart places actions alongside measured voice activity, stem energy, and candidate counts. In the original holdout baseline, Hard vocals mode measured 13.93 pauses/min and 0.70 jump versus official 5.91 and 0.48. Hard auto measures 7.10 and 0.55, with a 1.81 s median longest gap versus 4.98 s official. The warmed full run took 94 s and the dev rerun took 155 s. [Benchmark baseline](docs/research/benchmark_baseline.md)

@@ -53,7 +53,7 @@ def wait_for(predicate, timeout=30):
 
 
 def test_constructs_and_switches_theme(window):
-    assert window.tabs.count() == 5
+    assert window.tabs.count() == 6
     assert not window.generate_button.isEnabled()
     window.theme.click()
     assert window.theme.text() == "Light mode"
