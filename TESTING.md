@@ -15,7 +15,7 @@ uv run --locked --extra gui --extra demucs --extra lyrics mofuchart benchmark \
   --game-dir '/path/to/Hatsune Miku Project DIVA Mega Mix Plus' --split all --jobs 2
 ```
 
-Use `--split dev` during development, `--split holdout` for the held-out check, and `--songs 1,10` to run a subset of the selected split. `--prepare-only` warms the research cache. The benchmark defaults to CPU Demucs, Whisper `small`, style selection `auto`, and seed 0. Cold spectral extraction is serialized so it can overlap transcription and chart generation without stacking multiple peak-memory analysis jobs. Increase `--jobs` for warmed reruns. The command prints the local report path under `~/.cache/mofuchart-research/benchmark/`.
+Use `--split dev` during development, `--split holdout` for the held-out check, and `--songs 1,10` to run a subset of the selected split. `--prepare-only` warms the research cache. The benchmark defaults to CPU Demucs, Whisper `small`, style selection `auto`, and seed 0. Cold runs serialize the peak-memory pitch analysis stage while other workers separate, transcribe, or chart their songs. Increase `--jobs` for warmed reruns. The command prints the local report path under `~/.cache/mofuchart-research/benchmark/`.
 
 `tests/test_vocal_source.py` uses a synthetic vowel envelope and stem attacks to verify gain-independent gating with hysteresis, weak echo and unpitched drum rejection, and quarter-grid accompaniment fills in extended vocal gaps. It also checks Hard's one-face phrases, nested anchors, and source alignment on the five-tier ladder. The full suite passed 58 tests with Python 3.12, ffmpeg, both extras, and `QT_QPA_PLATFORM=offscreen`.
 

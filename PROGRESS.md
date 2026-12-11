@@ -2,6 +2,10 @@
 
 The CLI generates a native Project Heartbeat song folder with five charted difficulties, converted local audio, Markdown and JSON reports, and a text "listen" grid per difficulty. It supports cached analysis, BPM and offset overrides, eight charting styles with automatic selection, deterministic seeds, batch generation, validation, an officialness evaluator calibrated on 1,054 official Mega Mix+ charts, **EXPERIMENTAL** Mega Mix+ and PPD exports, editable-library installation, safe uninstall, and Steam discovery.
 
+## Official-song benchmark
+
+`mofuchart benchmark` runs both note-source modes against 139 official charts from 30 local Mega Mix+ songs. The 20-song development set and 10-song holdout are fixed. The benchmark reads the Steam archives in place and stores extracted audio, analysis caches, and per-song reports under `~/.cache/mofuchart-research/`. The report includes onset and rest agreement, density and flow metrics, and bar strips that show where each chart places actions alongside measured voice activity, stem energy, and candidate counts.
+
 ## Syllable-timed vocal charts
 
 Vocal mode combines Whisper word spans with vocal-band flux, energy dips, and pitch and voicing evidence. The v10 cache keeps separated voice and raw transcription. The v13 cache keeps the fitted syllable timing by audio, model, language override, and lyric text. English uses dictionary pronunciation and stress where available. Japanese reassembles Whisper's word fragments and counts morae. The acoustic detector also covers strong attacks in long gaps in the transcript.

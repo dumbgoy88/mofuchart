@@ -1,5 +1,6 @@
 """Collect benchmark-only stem levels alongside the normal analysis cache."""
 
+from contextlib import contextmanager
 from fcntl import LOCK_EX, flock
 from hashlib import file_digest
 from pathlib import Path
@@ -23,6 +24,13 @@ def stem_levels(waveforms):
     return levels
 
 
+@contextmanager
+def exclusive(path):
+    with path.open("a") as lock:
+        flock(lock, LOCK_EX)
+        yield
+
+
 def measure(path: Path, root: Path, model: str | None):
     with path.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
@@ -34,12 +42,12 @@ def measure(path: Path, root: Path, model: str | None):
     levels = read_json(levels_path)
     analysis_path = cache_directory() / f"{VERSION}-demucs-{digest}.json"
     if levels is None or not analysis_path.is_file():
-        # Spectral extraction and pYIN can use several GB per song. Pipeline
-        # cold extraction with other workers' transcription and charting.
+        # Separate songs concurrently, but serialize the high-memory pYIN
+        # stage. Per-audio locks also protect two simultaneous benchmark runs.
         levels_path.parent.mkdir(parents=True, exist_ok=True)
-        with (levels_path.parent / ".extract.lock").open("a") as lock:
-            flock(lock, LOCK_EX)
-            base = analyze(path, separation="demucs", observe_stems=save)
+        with exclusive(levels_path.with_suffix(".lock")):
+            base = analyze(path, separation="demucs", observe_stems=save,
+                           pitch_scope=lambda: exclusive(levels_path.parent / ".pitch.lock"))
             levels = read_json(levels_path)
             if levels is None and base.separation.startswith("Demucs"):
                 # A preexisting analysis cache can predate this sidecar.

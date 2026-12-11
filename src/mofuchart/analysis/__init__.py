@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def cache_entries() -> list[Path]:
 
 
 def extract(path: Path, digest: str, backend: str, *, receive_voice=None, receive_stereo=None,
-            observe_stems=None) -> Analysis:
+            observe_stems=None, pitch_scope=nullcontext) -> Analysis:
     samples = decode(path)
     duration = len(samples) / SAMPLE_RATE
     spectrum = librosa.stft(samples, n_fft=1024, hop_length=HOP)
@@ -62,17 +63,19 @@ def extract(path: Path, digest: str, backend: str, *, receive_voice=None, receiv
         )
     silence = silence_regions(rms, duration)
     intensity = np.minimum(1, normalize(rms, 90))
-    if np.max(rms) < 1e-5:
-        pitch, vocal = [None] * len(rms), np.zeros(len(rms))
-    else:
-        pitch, vocal = melody_features(stems.get("vocals", harmonic), spectrum, len(rms))
     melody_pitch, brightness, vocal_stem_activity, vocal_stem_onsets = [], [], [], []
+    with pitch_scope():
+        if np.max(rms) < 1e-5:
+            pitch, vocal = [None] * len(rms), np.zeros(len(rms))
+        else:
+            pitch, vocal = melody_features(stems.get("vocals", harmonic), spectrum, len(rms))
+        if stems:
+            instrumental = stems["other"] + stems["bass"]
+            melody_pitch, _ = melody_features(instrumental, spectrum, len(rms))
     if stems:
         vocal_stem_activity, vocal_stem_onsets = vocal_stem_features(
             waveforms["vocals"], stems, pitch, stem_onsets["vocals"],
         )
-        instrumental = stems["other"] + stems["bass"]
-        melody_pitch, _ = melody_features(instrumental, spectrum, len(rms))
         power = np.abs(stems["other"])
         high = power[70:].sum(axis=0) / np.maximum(1e-8, power.sum(axis=0))
         brightness = np.round(high, 4).tolist()
@@ -148,7 +151,7 @@ def analyze(
     path: Path, *, bpm: float | None = None, offset_ms: float | None = None, cached: bool = True,
     separation: str = "hpss", vocals: bool = False, lyrics: Path | None = None,
     vocal_model: str | None = None, vocal_language: str | None = None,
-    observe_stems=None,
+    observe_stems=None, pitch_scope=None,
 ) -> Analysis:
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -187,6 +190,8 @@ def analyze(
             options["receive_stereo"] = receive_stereo
         if observe_stems is not None:
             options["observe_stems"] = observe_stems
+        if pitch_scope is not None:
+            options["pitch_scope"] = pitch_scope
         analysis = extract(path, digest, backend, **options)
         if cached and (backend != "demucs" or voice is not None):
             write_json(cache, asdict(analysis))
