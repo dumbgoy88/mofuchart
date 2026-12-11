@@ -61,7 +61,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-dir", type=Path)
     parser.add_argument("--additional", type=int, default=100)
-    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--cached-only", action="store_true", help="Stage a fit while the larger corpus warms")
     parser.add_argument("--output", type=Path,

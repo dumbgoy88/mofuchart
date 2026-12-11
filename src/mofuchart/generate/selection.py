@@ -29,6 +29,10 @@ def select_arrangement(analysis, names, seed, weights, style, *, note_source="au
         return charts, "balanced", {}, {}
     comparison, bundles, priorities = {}, {}, {}
     source_analysis = analysis if prepared else for_note_source(analysis, note_source)
+    if prepared:
+        from mofuchart.export.heartbeat import chart_data
+        from mofuchart.validate import Validation, inspect_chart
+
     for candidate in CANDIDATE_STYLES:
         profile = replace(PROFILES[candidate], **weights)
         charts = generate_charts(analysis, names, profile, seed, **options)
@@ -53,16 +57,16 @@ def select_arrangement(analysis, names, seed, weights, style, *, note_source="au
         }
         bundles[candidate] = charts
         if prepared:
-            hazards = sum(
-                sum(result["playability"].values()) + bool(
-                    result["measurements"].get("playfield", {}).get("crowded"))
-                for result in ladder.values()
-            )
+            validation = Validation()
+            crowded = sum(bool(result["measurements"].get("playfield", {}).get("crowded"))
+                          for result in ladder.values())
+            hazards = sum(sum(result["playability"].values()) for result in ladder.values())
             hits = 0
             for name, events in charts.items():
+                inspect_chart(chart_data(events), analysis.duration, name, validation)
                 low, high = star_window(DIFFICULTIES[name].rank, profile.density)
                 hits += low <= star_prediction(events, analysis.duration) <= high
-            priorities[candidate] = (-hazards, hits, score)
+            priorities[candidate] = (-len(validation.errors), -crowded, hits, -hazards, score)
         else:
             priorities[candidate] = (score,)
     chosen = max(comparison, key=priorities.__getitem__)

@@ -3,11 +3,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from mofuchart.analysis.models import Syllable, TimingMap
+from mofuchart.analysis.models import Section, Syllable, TimingMap
 from mofuchart.difficulty import DIFFICULTIES, peak_count
-from mofuchart.generate import tune_beta
+from mofuchart.export.heartbeat import chart_data
+from mofuchart.generate import generate_charts, tune_beta
 from mofuchart.generate.planner import SlotPlanner, TemplatePlan, audio_grid, blend_repeats, load_model
 from mofuchart.generate.slot_features import CELL, FEATURE_NAMES, NO_SYLLABLES, design, feature_columns, grid_from_beats
+from mofuchart.profiles import PROFILES
+from mofuchart.validate import Validation, inspect_chart
+
+from test_motifs_and_grids import synthetic
 
 
 def measurements():
@@ -116,3 +121,17 @@ def test_slot_planner_no_syllables_and_empty_audio_grid():
     analysis.sections = []
     planner = SlotPlanner(analysis, {})
     assert planner.prepare("easy", [], "auto").choose(0).size == 0
+
+
+def test_no_syllable_slot_ladder_reaches_the_native_validator():
+    attacks = np.arange(.5, 16., .25).tolist()
+    analysis = synthetic(16., attacks, [Section(0., 16., "verse", 0, .5)], vocal=False)
+    profile = PROFILES["balanced"]
+    charts = generate_charts(analysis, list(DIFFICULTIES), profile, 11, planner="slots")
+    assert charts == generate_charts(analysis, list(DIFFICULTIES), profile, 11, planner="slots")
+    for tier, events in charts.items():
+        assert events
+        assert all(event.source in {"other", "mix", "pulse"} for event in events)
+        validation = Validation()
+        inspect_chart(chart_data(events), analysis.duration, tier, validation)
+        assert validation.valid, validation.errors

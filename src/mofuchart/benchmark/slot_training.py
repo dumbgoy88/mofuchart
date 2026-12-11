@@ -1,9 +1,9 @@
 """Fit and evaluate aggregate slot parameters on official-fitted grids."""
 
+import json
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 from statistics import median
 from time import monotonic
@@ -174,6 +174,7 @@ def train(rows, output: Path, model, limit):
         "version": 1, "feature_names": FEATURE_NAMES, "no_syllables_features": [FEATURE_NAMES[i] for i in NO_SYLLABLES],
         "date": datetime.now(timezone.utc).date().isoformat(), "analysis_version": VERSION, "whisper": Path(model).name,
         "training_songs": len(training), "holdout_songs": len(holdout), "additional_limit": limit,
+        "training_splits": dict(Counter(row.split for row in training)),
         "official_nesting_train": official_nesting(training), "official_nesting_holdout": official_nesting(holdout),
         "tiers": tiers,
         "fit_seconds": round(monotonic() - started, 1),

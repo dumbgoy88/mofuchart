@@ -23,7 +23,7 @@ Rebuild the bundled model from the local Mega Mix+ installation and run both pla
 
 ```sh
 export QT_QPA_PLATFORM=offscreen OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=3 MKL_NUM_THREADS=3
-uv run --locked --extra gui --extra demucs --extra lyrics python tools/train_slot_model.py --additional 100 --jobs 4
+uv run --locked --extra gui --extra demucs --extra lyrics python tools/train_slot_model.py --additional 100 --jobs 2
 for planner in legacy slots; do
   uv run --locked --extra gui --extra demucs --extra lyrics mofuchart benchmark \
     --split all --planner "$planner" --audio-grid-only --jobs 5

@@ -1,10 +1,10 @@
 """Select playable two-beat cells from learned slot log-odds."""
 
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
-import json
 
 import numpy as np
 
