@@ -73,3 +73,34 @@ Each chosen slot becomes an `Event` with `source` ∈ {vocals, other, drums, bas
 - **The per-bar density curve correlates with the official curve** better than the baseline does.
 - **Songs the user played** (doggirl anthem, 無重力で（ね！）): no holes during sung lines, no clumps, and vocal syllables still lead while singing.
 - **Stars** stay in the current windows.
+
+## Findings from the official-song study (2026-12-11)
+
+These are local research results on 27 benchmark songs with a steady tempo, using grids fitted from official notes (constant pv_db BPM plus phase). Only aggregate numbers are recorded here. The scripts are in `~/.cache/mofuchart-research/tools/`: `slots.py`, `planner.py` and `study*.py`.
+
+1. **Official 2-beat templates are simple.** Top-30 coverage: Easy 0.99, Normal 0.95, Hard 0.90, Extreme 0.84. Most patterns sit on the 8th lattice. Empty cells: Easy 21%, Normal 16%, Hard 12%, Extreme 11%. Per-cell counts change by at most 1 between consecutive cells 75–88% of the time. Identical templates rarely repeat back to back (mean run 1.25).
+2. **The slot likelihood is the key signal.** P(official note | slot evidence) on Hard:
+   - syllable on the beat or an 8th: 0.74–0.78, in sung and non-sung cells alike (the vocal-activity gate misses sung cells, while syllables are reliable);
+   - drum and melody/bass onsets together on the beat: 0.44–0.51;
+   - melody/bass alone on the beat: 0.25;
+   - nothing on the beat or an 8th: 0.03–0.06.
+   Official charts almost never place a note where there is no sound, so a "pulse" filler is wrong. Accompaniment coincidences are the real fill source.
+3. **Per-cell count regression is weak** (holdout R² ≈ 0–0.23). Don't plan counts separately; let the slot model carry density.
+4. **A logistic slot model** (grid class × evidence interactions plus ±2-beat and ±8-beat context: syllable/drum/melody density, energy, phrase starts), trained on dev and tested on holdout at the official note count:
+
+   | Tier | F1 vs official | Pauses/min (official → ours) | 1 s jump (official → ours) |
+   |---|---|---|---|
+   | Hard | 0.60 | 6.8 → 7.5 | 0.53 → 0.46 |
+   | Extreme | 0.62 | 6.6 → 7.9 | 0.47 → 0.46 |
+   | Normal | 0.58 | 9.1 → 9.2 | 0.58 → 0.55 |
+   | Easy | 0.47 | 8.5 → 11.3 | 0.59 → 0.57 |
+
+   Current generator (its own grid): Hard F1 0.51–0.60, pauses 7–15/min.
+5. **Strong DP smoothing hurts.** A count-change penalty of γ=0.6 gives 2.6 pauses/min (too even) and lower F1. Use γ≈0 and α≈0: the DP only constrains each cell to official templates and checks playability across cell joins. Flow comes from the slot model.
+
+### Revised plan
+
+- **Model.** Logistic slot model with the features in `planner.py` `design()`. Train it on as many official songs as practical, on official-fitted grids, excluding benchmark holdout songs from training. Commit the coefficients and the template vocabulary as aggregate parameters. Keep a second variant without syllable features for runs without the lyrics extra.
+- **Inference.** Run on our own grid (the new lattice-fit tempo estimator). Per tier, pick per-cell templates by summed slot log-odds plus β·count. β comes from the existing star-window loop. Lower tiers' notes act as anchors: a bonus, not a hard constraint.
+- **Output.** Sources are attributed from the evidence (syllable → vocals, etc.). Holds come from sustained syllables. Buttons and layout are unchanged.
+- **Vocal mode** = an added log-odds bonus for syllable slots, not a separate pipeline.
