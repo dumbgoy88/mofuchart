@@ -17,7 +17,7 @@ from .slot_features import CELL, FEATURE_NAMES, NO_SYLLABLES, STEMS, TICKS, desi
 PLANNERS = ("legacy", "slots")
 DEFAULT_PLANNER = "legacy"
 VOCAL_BONUS = 1.4
-NESTING_BONUS = (0., .35, 1.30, .75, 1.2)
+NESTING_BONUS = (0., .35, 1.30, .75, .85)
 MAX_LOG_ODDS = np.log(9999.)
 ACTIVE_GAP_MS = (3100, 2700, 2300, 2200, 2200)
 
@@ -27,6 +27,7 @@ class TierModel:
     full: np.ndarray
     no_syllables: np.ndarray
     patterns: tuple[tuple[int, ...], ...]
+    lower_retention: float
 
 
 @cache
@@ -46,7 +47,7 @@ def load_model():
                 or any(pattern != tuple(sorted(set(pattern))) or any(not 0 <= tick < CELL for tick in pattern)
                        for pattern in patterns)):
             raise ValueError(f"The bundled slot model has invalid parameters for {name}")
-        tiers[name] = TierModel(full, reduced, patterns)
+        tiers[name] = TierModel(full, reduced, patterns, data["official_nesting_train"].get(name, 0.))
     return tiers
 
 

@@ -146,9 +146,11 @@ def generate_slots(analysis, names, profile, seed, planner):
         refine = None
         if difficulty.rank == 4 and anchors:
             extreme = {event.time for event in anchors}
+            lower_retention = planner.models[name].lower_retention
 
             def refine(selected):
-                return max(0., .985 - sum(event.time in extreme for event in selected) / len(extreme))
+                shared = sum(event.time in extreme for event in selected) / len(extreme)
+                return max(0., lower_retention - shared)
 
         anchors, events = tune_beta(arrange, lambda notes: star_prediction(notes, analysis.duration),
                                     low, high, profile.density, refine=refine)
