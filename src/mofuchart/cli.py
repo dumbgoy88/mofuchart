@@ -9,12 +9,16 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from .analysis import analyze, cache_entries
+from .analysis.levels import analyze_with_levels
+from .analysis.separation import available as demucs_available
+from .analysis.transcript import resolve_model
 from .difficulty import DIFFICULTIES
 from . import diva_f_install
 from .export import diva_f, diva_f_merge, megamix, megamix_to_f, ppd
 from .export.heartbeat import Metadata, chart_data, export_song, write_json
 from .export.ph_reader import require_local_output
 from .evaluate import evaluate_folder
+from .generate.planner import DEFAULT_PLANNER, PLANNERS
 from .generate.selection import select_arrangement
 from .install import install, uninstall
 from .profiles import KNOBS, NOTE_SOURCES, PROFILES
@@ -59,7 +63,9 @@ def generate_options(parser):
     parser.add_argument("--style", choices=("auto", *PROFILES), default="auto",
                         help="Auto compares arcade-style profiles when generating a full-length Extreme chart")
     parser.add_argument("--note-source", choices=NOTE_SOURCES, default="auto",
-                        help="Vocals follows syllables with sparse fills in instrumental gaps")
+                        help="Vocals emphasizes syllables")
+    parser.add_argument("--planner", choices=PLANNERS, default=DEFAULT_PLANNER,
+                        help="Select the greedy legacy or learned two-beat slot planner")
     parser.add_argument("--lyrics", type=Path, help="UTF-8 lyric text for vocal transcript alignment")
     parser.add_argument("--vocal-model", help="Whisper size, Hugging Face repository, or local model directory")
     parser.add_argument("--vocal-language", help="Override detected lyric language, e.g. en or ja")
@@ -126,16 +132,27 @@ def generate_one(path: Path, args, title: str) -> Path:
         raise ValueError("--pv-id and --game-dir apply only to Mega Mix+")
     if args.note_source == "vocals" and args.separation == "hpss":
         raise ValueError("--note-source vocals requires Demucs separation")
-    if args.note_source != "vocals" and (args.lyrics or args.vocal_model or args.vocal_language):
-        raise ValueError("--lyrics, --vocal-model and --vocal-language require --note-source vocals")
+    slots = args.planner == "slots"
+    has_lyrics_options = bool(args.lyrics or args.vocal_model or args.vocal_language)
+    if args.note_source != "vocals" and has_lyrics_options and not slots:
+        raise ValueError("--lyrics, --vocal-model and --vocal-language require --note-source vocals or --planner slots")
+    use_vocals = args.note_source == "vocals"
+    model = args.vocal_model
+    if slots and not use_vocals:
+        use_vocals = args.separation != "hpss" and demucs_available() and (
+            has_lyrics_options or resolve_model(model) is not None)
+        if has_lyrics_options and not use_vocals:
+            raise ValueError("Syllable options require Demucs separation")
     weights = {
         knob: getattr(args, knob) for knob in KNOBS if getattr(args, knob) is not None
     }
-    analysis = analyze(
-        path, bpm=args.bpm, offset_ms=args.offset, separation=args.separation,
-        vocals=args.note_source == "vocals", lyrics=args.lyrics,
-        vocal_model=args.vocal_model, vocal_language=args.vocal_language,
-    )
+    options = dict(bpm=args.bpm, offset_ms=args.offset, separation=args.separation,
+                   vocals=use_vocals, lyrics=args.lyrics, vocal_model=model, vocal_language=args.vocal_language)
+    if slots:
+        analysis, levels = analyze_with_levels(
+            path, **options, optional_vocals=args.note_source == "auto" and not has_lyrics_options)
+    else:
+        analysis, levels = analyze(path, **options), {}
     slug = re.sub(r"[^\w-]+", "-", title, flags=re.UNICODE).strip("-_")[:48] or "song"
     folder = args.out / f"{slug}-{analysis.audio_hash[:8]}"
     if folder.exists() and (not args.force or not (folder / "quality.json").is_file()):
@@ -144,6 +161,7 @@ def generate_one(path: Path, args, title: str) -> Path:
         raise ValueError(f"Output folder {folder} is a symbolic link")
     charts, style, comparison, alternatives = select_arrangement(
         analysis, args.difficulty, args.seed, weights, args.style, note_source=args.note_source,
+        planner=args.planner, levels=levels,
     )
     metadata = Metadata(title, args.artist, tuple(args.composer), tuple(args.vocalist),
                         args.preview_image, args.background_image)
@@ -157,7 +175,7 @@ def generate_one(path: Path, args, title: str) -> Path:
             for name, events in alternatives.items():
                 write_json(stage / comparison[name]["file"], chart_data(events))
         write_report(stage, analysis, charts, song, validation, style, args.seed, candidates=comparison,
-                     note_source=args.note_source)
+                     note_source=args.note_source, planner=args.planner)
         if not validation.valid:
             raise ValueError("Generated export failed validation: " + "; ".join(validation.errors))
         converted = None

@@ -12,14 +12,15 @@ def lattice_errors(times, period, phases):
                       abs(comb_errors(times, period / 3, phases)))
 
 
-def official_phase(times, bpm):
+def official_phase(times, bpm, *, first_tie=False):
     """Test whether one PV DB tempo accounts for the reference action times."""
     period = 60 / bpm
     phases = np.arange(0, period, .001)
     errors = lattice_errors(times, period, phases[:, None])
     shares = (errors <= .012).mean(axis=1)
     best = np.flatnonzero(shares == shares.max())
-    return float(shares.max()), float(phases[best[np.argmin(np.median(errors[best], axis=1))]])
+    winner = best[0] if first_tie else best[np.argmin(np.median(errors[best], axis=1))]
+    return float(shares[winner]), float(phases[winner])
 
 
 def fit_official_phase(times, bpm):

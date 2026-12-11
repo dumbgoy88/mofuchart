@@ -58,9 +58,10 @@ def reuse(summary):
 
 def write_report(
     folder: Path, analysis: Analysis, charts: dict[str, list[Event]], song: dict,
-    validation: Validation, style: str, seed: int, *, candidates=None, note_source="auto",
+    validation: Validation, style: str, seed: int, *, candidates=None, note_source="auto", planner="legacy",
 ) -> None:
-    analysis = for_note_source(analysis, note_source)
+    if planner == "legacy":
+        analysis = for_note_source(analysis, note_source)
     metrics = {}
     for name, events in charts.items():
         result = evaluate_chart(events, analysis.duration, name, analysis.sections)
@@ -69,6 +70,7 @@ def write_report(
         "title": song["title"], "duration": analysis.duration, "audio_hash": analysis.audio_hash,
         "loudness_lufs": analysis.loudness, "style": style, "seed": seed, "separation": analysis.separation,
         "note_source": note_source,
+        "planner": planner,
         "vocal_timing": analysis.vocal_timing,
         "vocal_language": analysis.vocal_language,
         "detected_syllables": len(analysis.syllables) if analysis.syllables is not None else None,
@@ -91,7 +93,7 @@ def write_report(
     lines = [
         f"# {song['title']}", "",
         f"{analysis.duration:.2f} s · {analysis.timing.bpm:g} BPM · {report['meter']} · {analysis.separation}",
-        f"Style {style}, note source {note_source}, seed {seed}. Preview starts at {song['preview_start'] / 1000:.2f} s.", "",
+        f"Style {style}, {planner} planner, note source {note_source}, seed {seed}. Preview starts at {song['preview_start'] / 1000:.2f} s.", "",
         "| Difficulty | Onsets | Avg NPS | 4 s peak NPS | Stars (regression) | Holds | Chords | Slides (chains) | Stem error | Ghost notes | Vocal-sourced share | Instrumental fill share | Vocal alignment | Vocal coverage | Repeat shapes | Officialness |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]

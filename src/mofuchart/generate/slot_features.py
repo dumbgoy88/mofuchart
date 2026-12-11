@@ -52,7 +52,7 @@ def nearest_strength(times, attacks, strengths, tolerance, *, periods=None):
         return np.zeros(len(times))
     order = np.argsort(attacks, kind="stable")
     attacks, strengths = np.asarray(attacks)[order], np.asarray(strengths)[order]
-    right = np.searchsorted(attacks, times)
+    right = np.clip(np.searchsorted(attacks, times), 1, len(attacks) - 1)
     neighbors = np.clip(np.stack((right - 1, right)), 0, len(attacks) - 1)
     error = abs(attacks[neighbors] - times)
     weight = strengths[neighbors]
@@ -87,7 +87,7 @@ def feature_columns(grid, analysis, levels):
         if len(values):
             upper = values[values > np.percentile(values, 10)]
             median = np.median(upper) if len(upper) else np.median(values)
-            indices = np.clip((times / LEVEL_STEP).astype(int), 0, len(values) - 1)
+            indices = np.clip((times * (1 / LEVEL_STEP)).astype(int), 0, len(values) - 1)
             result[f"lv_{stem}"] = np.minimum(3, values[indices] / max(median, 1e-6))
         else:
             result[f"lv_{stem}"] = np.zeros(len(times))
@@ -118,6 +118,7 @@ def design(features):
     levels = np.column_stack([features[name] for name in LEVELS])
     syllables = features["syl"]
     previous = sliding_window_view(np.pad(syllables, (24, 0)), 24)[:-1].max(axis=1)
+    previous[:TICKS] = 0.
     context = np.column_stack((
         moving_mean(syllables, 24), moving_mean(features["on_drums"], 24), moving_mean(melody, 24),
         moving_mean(syllables, 96),

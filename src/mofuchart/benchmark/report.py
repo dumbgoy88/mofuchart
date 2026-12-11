@@ -64,6 +64,7 @@ def summarize(rows):
                     continue
                 metrics = [detail["metrics"] for detail in data]
                 totals = {key: median_field(metrics, key) for key in COMPARE_FIELDS}
+                totals["nps_ratio"] = median(row["ours"]["onsets"] / row["official"]["onsets"] for row in metrics)
                 for side in ("official", "ours"):
                     values = [row[side] for row in metrics]
                     totals[side] = {key: median_field(values, key) for key in FLOW_FIELDS}
@@ -80,6 +81,17 @@ def summarize(rows):
                                "patterns": {name: pool_counts(detail["patterns"][name] for detail in data
                                                              if name in detail["patterns"])
                                             for name in sorted(patterns)}}
+                checks = [song["modes"][mode]["checks"][tier] for song in songs if "checks" in song["modes"][mode]]
+                if checks:
+                    shared, lower = np.asarray([row["nesting"] for row in checks]).sum(axis=0).tolist()
+                    tiers[tier]["checks"] = {
+                        "charts": len(checks), "star_windows_hit": sum(row["star_window_hit"] for row in checks),
+                        "validation_errors": sum(len(row["validation_errors"]) for row in checks),
+                        "crowded_charts": sum(row["crowding"] > 0 for row in checks),
+                        "playability": pool_counts(row["playability"] for row in checks),
+                        "nesting": shared / lower if lower else None,
+                        "vocal_share": median_field(checks, "vocal_share"),
+                    }
     return result
 
 
@@ -172,6 +184,18 @@ def aggregate_lines(aggregate):
             lines.extend(comparison_line(tier.title(), data["charts"], data["metrics"])
                          for tier, data in tiers.items())
             lines.append("")
+            if any("checks" in detail for detail in tiers.values()):
+                lines.extend([
+                    "| Tier | NPS ratio | Star windows hit | Validator errors | Crowded charts | Lower-tier notes retained | Vocal-sourced |",
+                    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+                ])
+                for tier, data in tiers.items():
+                    if checks := data.get("checks"):
+                        lines.append(f"| {tier.title()} | {data['metrics']['nps_ratio']:.2f} | "
+                                     f"{checks['star_windows_hit']}/{checks['charts']} | {checks['validation_errors']} | "
+                                     f"{checks['crowded_charts']} | {fmt(checks['nesting'])} | "
+                                     f"{checks['vocal_share']:.1%} |")
+                lines.append("")
             if "hard" in tiers:
                 lines.extend(["Hard failure patterns, ranked by positive excess jump", "",
                               *failure_lines(tiers["hard"]["patterns"]), ""])

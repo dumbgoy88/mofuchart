@@ -1,6 +1,6 @@
 # Phrase rhythm planner (phase B design)
 
-Status: draft. It gets calibrated against the official-song benchmark (phase A, `docs/research/benchmark_baseline.md`).
+Status: implemented behind `--planner slots`. The revised plan below supersedes the initial design. Benchmark calibration uses the fixed dev and holdout splits. [Phase A benchmark](../research/benchmark_baseline.md)
 
 ## Problem
 
@@ -104,3 +104,11 @@ These are local research results on 27 benchmark songs with a steady tempo, usin
 - **Inference.** Run on our own grid (the new lattice-fit tempo estimator). Per tier, pick per-cell templates by summed slot log-odds plus β·count. β comes from the existing star-window loop. Lower tiers' notes act as anchors: a bonus, not a hard constraint.
 - **Output.** Sources are attributed from the evidence (syllable → vocals, etc.). Holds come from sustained syllables. Buttons and layout are unchanged.
 - **Vocal mode** = an added log-odds bonus for syllable slots, not a separate pipeline.
+
+## Implementation
+
+The training command reads the local Steam archives and shares the benchmark's audio, Demucs, pYIN, stem-level and Whisper small caches. It fits a constant PV DB BPM on the union of decoded action timings, discards fits below 95% within 12 ms, and chooses the two-beat phase with the most on-beat hits. It reserves the benchmark holdout from all fitting and excludes PV 610 before decoding. Each tier fits the L2-regularized logistic objective on the 78 prototype features and again without syllable terms. The vocabulary stores aggregate counts through 98.5% of observed cells.
+
+At generation time, templates run on the analysis beat grid. The search constrains minimum intervals within and between cells. A second pass re-picks cells that violate rolling burst or peak limits, including windows that span several cells. A long internal gap may gain a one-hit template when strong syllable or coincident accompaniment evidence spans the gap. The grid masks silent slots in both modes. The normal button author assigns holds, chords and slides. The same layout routine retries a deterministic seed when a placement crowds the screen.
+
+The packaged JSON records feature order, model version, fit date, per-tier song populations, 10-bin holdout calibration and official-grid template results at the official count. The separate headless benchmark measures the full generator on the audio grid and tunes beta by the generated star prediction. See [Testing](../../TESTING.md) for reproduction.

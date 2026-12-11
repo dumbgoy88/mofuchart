@@ -11,6 +11,7 @@ from mofuchart.profiles import Profile
 
 from .buttons import assign_buttons
 from .models import Event
+from .planner import DEFAULT_PLANNER, SlotPlanner
 from .rhythm import candidates, select_rhythm
 
 
@@ -21,11 +22,49 @@ from .rhythm import candidates, select_rhythm
 STAR_WINDOWS = ((2.5, 3.1), (3.95, 4.45), (5.35, 5.85), (7.45, 7.95), (8.05, 8.55))
 
 
-def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> dict[str, list[Event]]:
+def star_window(rank, density):
+    low, high = STAR_WINDOWS[rank]
+    shift = max(-.30, min(.30, .85 * (density - 1)))
+    return low + shift, high + shift
+
+
+def tune_beta(arrange, rate, low, high, density, *, refine=None):
+    """Try bounded beta steps and retain the arrangement closest to the band."""
+    floor, ceiling = -8., 8.
+    beta = max(floor, min(ceiling, 3 * (density - 1)))
+    best = None
+    for _ in range(11):
+        selected, events = arrange(beta)
+        prediction = rate(events)
+        distance = max(0., low - prediction, prediction - high)
+        opportunity = refine(selected) if refine is not None else 0.
+        rank = (distance, opportunity)
+        if best is None or rank < best[0]:
+            best = (rank, selected, events)
+        if (distance == 0 and opportunity == 0) or density < .55:
+            break
+        if prediction <= high:
+            floor = beta
+        else:
+            ceiling = beta
+        next_beta = (floor + ceiling) / 2
+        if abs(next_beta - beta) < .0125:
+            break
+        beta = next_beta
+    return best[1:]
+
+
+def generate_charts(analysis: Analysis, names, profile: Profile, seed: int, *,
+                    planner=DEFAULT_PLANNER, slot_planner=None) -> dict[str, list[Event]]:
     from mofuchart.layout import place
 
     if not names:
         return {}
+    if planner == "slots":
+        prepared = slot_planner if slot_planner is not None else SlotPlanner(analysis, {})
+        return generate_slots(analysis, names, profile, seed, prepared)
+    if planner != "legacy":
+        raise ValueError(f"Unknown rhythm planner {planner!r}")
     analysis = for_note_source(analysis, profile.note_source)
     measured_vocals = profile.note_source == "vocals" and analysis.syllables is not None
     highest_rank = max(DIFFICULTIES[name].rank for name in names)
@@ -44,9 +83,7 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
         # 2.9 / 4.2 / 5.6 / 7.7 / 8.3 stars. Aim near the middle of each tier's
         # band without pushing density far past the official median, which
         # would only add sixteenths once phrase rests are enforced.
-        low, high = STAR_WINDOWS[difficulty.rank]
-        shift = max(-.30, min(.30, .85 * (profile.density - 1)))
-        low, high = low + shift, high + shift
+        low, high = star_window(difficulty.rank, profile.density)
         target_star = (low + high) / 2
         # Tune the onset budget toward the middle of the tier's star band with
         # the official regression, but stay inside the corpus density band.
@@ -87,5 +124,55 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int) -> d
     return {name: result[name] for name in names}
 
 
-def generate_chart(analysis: Analysis, name: str, profile: Profile, seed: int) -> list[Event]:
-    return generate_charts(analysis, [name], profile, seed)[name]
+def generate_slots(analysis, names, profile, seed, planner):
+    anchors, result = [], {}
+    highest_rank = max(DIFFICULTIES[name].rank for name in names)
+    for name, difficulty in DIFFICULTIES.items():
+        plan = planner.prepare(name, anchors, profile.note_source)
+
+        def arrange(beta):
+            selected = list(planner.events(plan.choose(beta)))
+            events = [replace(event) for event in selected]
+            assign_buttons(events, analysis, difficulty, profile, Random(f"{seed}:{name}:buttons"))
+            return selected, events
+
+        low, high = star_window(difficulty.rank, profile.density)
+        refine = None
+        if difficulty.rank == 4 and anchors:
+            extreme = {event.time for event in anchors}
+
+            def refine(selected):
+                return max(0., .985 - sum(event.time in extreme for event in selected) / len(extreme))
+
+        anchors, events = tune_beta(arrange, lambda notes: star_prediction(notes, analysis.duration),
+                                    low, high, profile.density, refine=refine)
+        if name in names:
+            result[name] = place_slots(events, name, difficulty.rank, profile, seed)
+        if difficulty.rank >= highest_rank:
+            break
+    return {name: result[name] for name in names}
+
+
+def place_slots(events, name, rank, profile, seed):
+    from mofuchart.evaluate import playability
+    from mofuchart.layout import place
+    from mofuchart.playfield import crowding, onsets_from_events
+
+    best = None
+    for attempt in range(8):
+        placed = [replace(event) for event in events]
+        layout_seed = f"{seed}:{name}:layout" if not attempt else f"{seed}:{name}:layout:{attempt}"
+        place(placed, Random(layout_seed), profile.complexity, rank,
+              straight=name == "hard" and profile.note_source == "vocals")
+        flags = playability(placed, rank)
+        crowded = crowding(onsets_from_events(placed))[1]
+        score = (flags["target_overlaps"], crowded, flags["chain_target_overlaps"], flags["approach_conflicts"])
+        if best is None or score < best[0]:
+            best = score, placed
+        if not any(score) or (attempt >= 3 and not any(best[0][:3])):
+            break
+    return best[1]
+
+
+def generate_chart(analysis: Analysis, name: str, profile: Profile, seed: int, **options) -> list[Event]:
+    return generate_charts(analysis, [name], profile, seed, **options)[name]

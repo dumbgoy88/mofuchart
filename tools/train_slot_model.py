@@ -3,11 +3,14 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
+from hashlib import file_digest
 from pathlib import Path
 from time import monotonic
 
 import numpy as np
 
+from mofuchart.analysis import VERSION, cache_directory
+from mofuchart.analysis.levels import LEVEL_VERSION
 from mofuchart.analysis.transcript import resolve_model
 from mofuchart.benchmark.corpus import ROOT, action_onsets, training_corpus
 from mofuchart.benchmark.grid import official_phase
@@ -23,7 +26,7 @@ def fitted_songs(game, limit):
         try:
             actions = {tier: action_onsets(ref, tier) for tier, ref in song.charts.items()}
             actions = {tier: times for tier, times in actions.items() if len(times)}
-            fit, phase = official_phase(np.unique(np.concatenate(list(actions.values()))), song.bpm)
+            fit, phase = official_phase(np.unique(np.concatenate(list(actions.values()))), song.bpm, first_tie=True)
         except ValueError as error:
             print(f"{song.key}: {error}", flush=True)
             continue
@@ -41,12 +44,23 @@ def prepare_row(row, model, prepare_only):
     return training_row(song, actions, phase, measured, levels), elapsed
 
 
+def is_warm(song):
+    audio = ROOT / "official" / "audio" / (song.key + ".ogg")
+    if not audio.is_file():
+        return False
+    with audio.open("rb") as stream:
+        digest = file_digest(stream, "sha256").hexdigest()
+    return (cache_directory() / f"{VERSION}-demucs-{digest}.json").is_file() and (
+        ROOT / "official" / "stem-levels" / f"{LEVEL_VERSION}-{digest}.json").is_file()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game-dir", type=Path)
     parser.add_argument("--additional", type=int, default=100)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--cached-only", action="store_true", help="Stage a fit while the larger corpus warms")
     parser.add_argument("--output", type=Path,
                         default=Path(__file__).resolve().parents[1] / "src/mofuchart/models/slot_model.json")
     args = parser.parse_args()
@@ -63,6 +77,8 @@ def main():
         parser.error("Whisper small requires the lyrics extra")
     started = monotonic()
     rows = list(fitted_songs(game, args.additional))
+    if args.cached_only:
+        rows = [row for row in rows if is_warm(row[0])]
     results = {}
     failures = 0
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
@@ -78,11 +94,11 @@ def main():
                 failures += 1
                 print(f"{index}/{len(rows)} {song.key}: {type(error).__name__}: {error}", flush=True)
     print(f"Prepared {len(results)}/{len(rows)} fitted recordings in {monotonic() - started:.1f}s", flush=True)
-    if not args.prepare_only:
+    if not args.prepare_only and results:
         from mofuchart.benchmark.slot_training import train
         train([results[row[0].pv_id] for row in rows if row[0].pv_id in results], args.output,
               model, args.additional)
-    return int(bool(failures))
+    return int(bool(failures or not results))
 
 
 if __name__ == "__main__":

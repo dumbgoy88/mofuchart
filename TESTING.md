@@ -17,6 +17,21 @@ uv run --locked --extra gui --extra demucs --extra lyrics mofuchart benchmark \
 
 Use `--split dev` during development, `--split holdout` for the held-out check, and `--songs 1,10` to run a subset of the selected split. `--prepare-only` warms the research cache. The benchmark defaults to CPU Demucs, Whisper `small`, style selection `auto`, and seed 0. Cold runs serialize the peak-memory pitch analysis stage while other workers separate, transcribe, or chart their songs. Increase `--jobs` for warmed reruns. The command prints the local report path under `~/.cache/mofuchart-research/benchmark/`.
 
+## Slot planner
+
+Rebuild the bundled model from the local Mega Mix+ installation and run both planners on the same audio-derived timing map.
+
+```sh
+export QT_QPA_PLATFORM=offscreen OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=3 MKL_NUM_THREADS=3
+uv run --locked --extra gui --extra demucs --extra lyrics python tools/train_slot_model.py --additional 100 --jobs 4
+for planner in legacy slots; do
+  uv run --locked --extra gui --extra demucs --extra lyrics mofuchart benchmark \
+    --split all --planner "$planner" --audio-grid-only --jobs 5
+done
+```
+
+Both commands auto-detect the installation or accept `--game-dir`. Training accepts `--prepare-only` to warm the shared cache, `--cached-only` for a staged fit, and `--output` for a separate model file. Keep corpus audio and per-song comparisons in the research cache. `tests/test_slot_planner.py` covers feature order, mixed-tempo cell phase, template selection and joins, burst repair, evidence-supported gap repair, repeated-section blending, the beta loop and the bundled model.
+
 `tests/test_vocal_source.py` uses a synthetic vowel envelope and stem attacks to verify gain-independent gating with hysteresis, weak echo and unpitched drum rejection, and quarter-grid accompaniment fills in extended vocal gaps. It also checks Hard's one-face phrases, nested anchors, and source alignment on the five-tier ladder. The full suite passed 58 tests with Python 3.12, ffmpeg, both extras, and `QT_QPA_PLATFORM=offscreen`.
 
 `tests/test_syllables.py` synthesizes pitched vowels with short gaps, legato glides, and an exponential reverb tail. It checks known and imprecise word spans, acoustic-only detection, melisma duration, lyric alignment, Japanese morae, analysis-cache keys, eighth-note Hard, and the syllable metrics. The Whisper tests use an in-memory stand-in and verify mono float32 PCM at 16 kHz. The full headless suite passed 67 tests.

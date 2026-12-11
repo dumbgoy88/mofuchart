@@ -78,7 +78,9 @@ uv run mofuchart steam
 
 The eight styles set the default weights for vocal emphasis, instrumental emphasis, density, holds, slides, multi-notes, and complexity. Each weight accepts an override from 0 to 3. Use the same seed, audio analysis backend, and settings to reproduce the generated chart.
 
-`--note-source vocals` requires Demucs. It follows syllable onsets and can turn sustained syllables into holds. Easy and Normal favor word starts and stress. Hard uses an eighth-note grid and one face per straight phrase. The upper tiers can use sixteenths or triplets when the vocal timing supports them. All tiers keep their playability limits and star targets. After at least two bars of vocal-stem quiet, the chart can add sparse accompaniment hits. The default `auto` uses the style's usual source mix.
+`--planner slots` uses a learned likelihood for each beat slot and arranges them in two-beat patterns from the official corpus. Its `auto` source mode uses detected syllables and accompaniment together. `--note-source vocals` adds emphasis to syllables, and either mode accepts `--lyrics`, `--vocal-model`, and `--vocal-language`. The planner uses a second fitted model when syllables are unavailable. [Planner design and training](docs/design/phrase_planner.md#revised-plan)
+
+`--planner legacy` selects the original attack-based charting engine. In this planner, `--note-source vocals` requires Demucs, follows syllable onsets, and can turn sustained syllables into holds. Easy and Normal favor word starts and stress. Hard uses an eighth-note grid and one face per straight phrase. After two bars of vocal-stem quiet, the chart can add sparse accompaniment hits. The default `auto` uses the style's usual source mix.
 
 Use `--vocal-model large-v3` to select a different model or pass a local Whisper model directory. `--vocal-language en` or `--vocal-language ja` overrides automatic language detection. English readings use pronunciation and stress when available. Japanese readings use kana morae. `--lyrics FILE` uses local line breaks and text to correct the transcript. In a batch it applies to every file in that invocation.
 

@@ -153,7 +153,7 @@ def analyze(
     path: Path, *, bpm: float | None = None, offset_ms: float | None = None, cached: bool = True,
     separation: str = "hpss", vocals: bool = False, lyrics: Path | None = None,
     vocal_model: str | None = None, vocal_language: str | None = None,
-    observe_stems=None, pitch_scope=None,
+    observe_stems=None, pitch_scope=None, optional_vocals=False,
 ) -> Analysis:
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -181,7 +181,7 @@ def analyze(
     def receive_stereo(samples):
         write_cache(_stereo_voice_path(digest), lambda stream: np.save(stream, samples, allow_pickle=False))
 
-    if vocals and backend != "demucs":
+    if vocals and backend != "demucs" and not optional_vocals:
         raise ValueError("Vocal note sourcing requires Demucs stems. Install the demucs extra.")
     lyric_text = lyrics.read_text(encoding="utf-8-sig") if lyrics is not None else ""
     if vocals and lyrics is not None and not lyric_text.strip():
@@ -197,7 +197,7 @@ def analyze(
         analysis = extract(path, digest, backend, **options)
         if cached and (backend != "demucs" or voice is not None):
             write_json(cache, asdict(analysis))
-    if vocals:
+    if vocals and (analysis.vocal_stem_activity or not optional_vocals):
         from .transcript import add_syllables
 
         def get_voice():

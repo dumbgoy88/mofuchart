@@ -1,0 +1,329 @@
+"""Select playable two-beat cells from learned slot log-odds."""
+
+from collections import defaultdict
+from dataclasses import dataclass
+from functools import cache
+from importlib.resources import files
+import json
+
+import numpy as np
+
+from mofuchart.difficulty import DIFFICULTIES
+from mofuchart.priors import PRIORS
+
+from .models import Event
+from .slot_features import CELL, FEATURE_NAMES, NO_SYLLABLES, STEMS, TICKS, design, feature_columns, grid_from_beats
+
+PLANNERS = ("legacy", "slots")
+DEFAULT_PLANNER = "legacy"
+VOCAL_BONUS = 1.4
+NESTING_BONUS = (0., .35, 1.30, .75, 1.2)
+MAX_LOG_ODDS = np.log(9999.)
+ACTIVE_GAP_MS = (3100, 2700, 2300, 2200, 2200)
+
+
+@dataclass(frozen=True)
+class TierModel:
+    full: np.ndarray
+    no_syllables: np.ndarray
+    patterns: tuple[tuple[int, ...], ...]
+
+
+@cache
+def load_model():
+    data = json.loads(files("mofuchart").joinpath("models", "slot_model.json").read_text(encoding="utf-8"))
+    if (data["version"] != 1 or tuple(data["feature_names"]) != FEATURE_NAMES
+            or data["no_syllables_features"] != [FEATURE_NAMES[i] for i in NO_SYLLABLES]):
+        raise ValueError("The bundled slot model has an incompatible feature schema")
+    tiers = {}
+    for name in DIFFICULTIES:
+        tier = data["tiers"][name]
+        full = np.asarray(tier["coefficients"]["full"])
+        reduced = np.asarray(tier["coefficients"]["no_syllables"])
+        patterns = tuple(tuple(template["slots"]) for template in tier["templates"])
+        if (full.shape != (len(FEATURE_NAMES),) or reduced.shape != (len(NO_SYLLABLES),)
+                or not np.isfinite(full).all() or not np.isfinite(reduced).all() or () not in patterns
+                or any(pattern != tuple(sorted(set(pattern))) or any(not 0 <= tick < CELL for tick in pattern)
+                       for pattern in patterns)):
+            raise ValueError(f"The bundled slot model has invalid parameters for {name}")
+        tiers[name] = TierModel(full, reduced, patterns)
+    return tiers
+
+
+def audio_grid(timing):
+    beats = np.asarray(timing.beats)
+    if len(beats) < 2:
+        return grid_from_beats(beats)
+    downbeat = timing.downbeats[0] if timing.downbeats else beats[0]
+    if downbeat < beats[0]:
+        origin = round((downbeat - beats[0]) / (beats[1] - beats[0]))
+    else:
+        origin = int(np.argmin(abs(beats - downbeat)))
+    # Pad with unusable slots so partial opening and closing cells retain phase.
+    first_beat = 0
+    if origin % 2:
+        beats = np.r_[2 * beats[0] - beats[1], beats]
+        first_beat = -1
+    if len(beats) % 2 == 0:
+        beats = np.r_[beats, 2 * beats[-1] - beats[-2]]
+    return grid_from_beats(beats, first_beat=first_beat)
+
+
+def usable_pattern(pattern, rank):
+    for start in (0, TICKS):
+        ticks = {tick - start for tick in pattern if start <= tick < start + TICKS}
+        triplet = bool(ticks & {4, 8})
+        if triplet and not ticks <= {0, 4, 8}:
+            return False
+        if rank <= 1 and not ticks <= {0, 6}:
+            return False
+        if rank == 2 and not ticks <= {0, 4, 6, 8}:
+            return False
+        if not ticks <= {0, 3, 4, 6, 8, 9}:
+            return False
+    return True
+
+
+class TemplatePlan:
+    """Prepare cell scores and a minimum-gap transition mask once per tier."""
+
+    def __init__(self, times, log_odds, allowed, patterns, gap, peaks, *, support=None, active_gap=None):
+        self.times = times
+        self.log_odds = log_odds
+        self.peaks = [(gap, 1), *peaks]
+        self.active_gap = active_gap
+        self.members = np.zeros((len(patterns), CELL), dtype=bool)
+        self.first = np.zeros(len(patterns), dtype=int)
+        self.last = np.zeros(len(patterns), dtype=int)
+        for index, pattern in enumerate(patterns):
+            self.members[index, list(pattern)] = True
+            if pattern:
+                self.first[index], self.last[index] = pattern[0], pattern[-1]
+        self.counts = self.members.sum(axis=1)
+        self.fill_slots = (np.flatnonzero(allowed & support & np.tile(
+            self.members[self.counts == 1].any(axis=0), len(times) // CELL)) if support is not None else None)
+        active = self.counts > 0
+        self.feasible = (np.asarray(~allowed.reshape(-1, CELL), dtype=np.float32)
+                         @ self.members.T.astype(np.float32)) == 0
+        cells = times.reshape(-1, CELL)
+        for index, pattern in enumerate(patterns):
+            if len(pattern) >= 2:
+                self.feasible[:, index] &= (np.diff(cells[:, pattern], axis=1) >= gap).all(axis=1)
+        self.scores = log_odds.reshape(-1, CELL) @ self.members.T
+        # The transition depends only on the next first tick. Factor the mask
+        # by that tick to avoid a quadratic template-by-template DP.
+        self.first_bins, self.first_index = np.unique(np.where(active, self.first, CELL), return_inverse=True)
+        next_time = cells[1:, np.minimum(self.first_bins, CELL - 1)]
+        previous_time = cells[:-1, self.last]
+        self.joins = (next_time[:, None, :] - previous_time[:, :, None] >= gap)
+        self.joins[:, ~active, :] = True
+        self.joins[:, :, self.first_bins == CELL] = True
+
+    def path(self, beta, feasible):
+        if not len(self.scores):
+            return np.array([], dtype=int)
+        scores = np.where(feasible, self.scores + beta * self.counts, -np.inf)
+        best = scores[0]
+        back = np.empty((len(scores), len(self.first_bins)), dtype=int)
+        columns = np.arange(len(self.first_bins))
+        for cell, join in enumerate(self.joins, 1):
+            transitions = np.where(join, best[:, None], -np.inf)
+            previous = transitions.argmax(axis=0)
+            back[cell] = previous
+            best = scores[cell] + transitions[previous, columns][self.first_index]
+        template = int(best.argmax())
+        chosen = np.empty(len(scores), dtype=int)
+        for cell in range(len(scores) - 1, 0, -1):
+            chosen[cell] = template
+            template = back[cell, self.first_index[template]]
+        chosen[0] = template
+        return np.flatnonzero(self.members[chosen].ravel())
+
+    def choose(self, beta):
+        feasible = self.feasible.copy()
+        while True:
+            chosen = self.path(beta, feasible)
+            times = self.times[chosen]
+            rejected = set()
+            for window, limit in self.peaks:
+                overlaps = np.flatnonzero(times[limit:] - times[:-limit] < window)
+                # A window spanning more than two cells needs more history
+                # than a pairwise transition. Ban its weakest hit and re-pick.
+                for start in overlaps:
+                    if any(start <= index <= start + limit for index in rejected):
+                        continue
+                    local = chosen[start:start + limit + 1]
+                    rejected.add(start + int(self.log_odds[local].argmin()))
+            if not rejected:
+                return self.fill_active_gaps(chosen) if self.active_gap and len(chosen) else chosen
+            for slot in chosen[sorted(rejected)]:
+                cell, tick = divmod(int(slot), CELL)
+                feasible[cell, self.members[:, tick]] = False
+
+    def fill_active_gaps(self, chosen):
+        """Re-pick empty internal cells when strong evidence spans a long gap."""
+        from mofuchart.difficulty import peak_count
+
+        placed = list(self.times[chosen])
+        occupied = set(chosen // CELL)
+        extra = []
+        times = self.times[self.fill_slots]
+        for a, b in zip(self.times[chosen], self.times[chosen][1:]):
+            if b - a <= self.active_gap:
+                continue
+            inside = self.fill_slots[np.searchsorted(times, a + 250):np.searchsorted(times, b - 250)]
+            thirds = np.linspace(a, b, 4)
+            if not all(np.any((self.times[inside] >= left) & (self.times[inside] < right))
+                       for left, right in zip(thirds, thirds[1:])):
+                continue
+            # Keep the hit nearest the middle of each subinterval among
+            # similarly scored slots. Only single-hit templates can fill.
+            pieces = int(np.ceil((b - a) / self.active_gap))
+            for target in np.linspace(a, b, pieces + 1)[1:-1]:
+                near = inside[abs(self.times[inside] - target) < .34 * self.active_gap]
+                preference = self.log_odds[near] - abs(self.times[near] - target) / 360
+                for slot in near[np.argsort(-preference, kind="stable")]:
+                    cell, time = int(slot // CELL), int(self.times[slot])
+                    if cell in occupied or any(
+                        peak_count([t for t in placed if abs(t - time) < window] + [time], window) > limit
+                        for window, limit in self.peaks
+                    ):
+                        continue
+                    placed.append(time)
+                    occupied.add(cell)
+                    extra.append(slot)
+                    break
+        return np.sort(np.r_[chosen, np.asarray(extra, dtype=int)])
+
+
+def section_positions(analysis, grid):
+    times = grid.times + .003
+    bars = np.asarray(analysis.timing.downbeats or [0.])
+    starts = np.asarray([section.start for section in analysis.sections] or [0.])
+    bar_index = np.clip(np.searchsorted(bars, times, side="right") - 1, 0, len(bars) - 1)
+    section_index = np.clip(np.searchsorted(starts, times, side="right") - 1, 0, len(starts) - 1)
+    section_bar = np.maximum(0, np.searchsorted(bars, starts + .003, side="right") - 1)
+    clusters = [section.cluster for section in analysis.sections] or [0]
+    phase = np.rint((grid.times - bars[bar_index]) / grid.periods * TICKS).astype(int)
+    # Phase comes from beat indices through tempo changes.
+    beat_times = grid.times[::TICKS]
+    if len(beat_times):
+        right = np.minimum(np.searchsorted(beat_times, bars), len(beat_times) - 1)
+        left = np.maximum(0, right - 1)
+        nearest = np.where(abs(beat_times[left] - bars) < abs(beat_times[right] - bars), left, right)
+        bar_beats = grid.beats[TICKS * nearest] + np.rint(
+            (bars - beat_times[nearest]) / grid.periods[TICKS * nearest])
+        phase = np.rint((grid.beats - bar_beats[bar_index]) * TICKS).astype(int)
+    return section_index, np.asarray(clusters)[section_index], bar_index - section_bar[section_index], phase, bars[bar_index]
+
+
+def blend_repeats(log_odds, groups, amount=.5):
+    mixed = log_odds.copy()
+    for slots in groups:
+        mixed[slots] = (1 - amount) * log_odds[slots] + amount * log_odds[slots].mean()
+    return mixed
+
+
+def nearest_attack(times, attacks):
+    if not len(attacks):
+        return np.full(len(times), -1), np.full(len(times), np.inf)
+    order = np.argsort(attacks, kind="stable")
+    attacks = np.asarray(attacks)[order]
+    indices = np.searchsorted(attacks, times)
+    right = np.minimum(indices, len(attacks) - 1)
+    left = np.maximum(0, indices - 1)
+    nearest = np.where(abs(attacks[left] - times) <= abs(attacks[right] - times), left, right)
+    return order[nearest], abs(attacks[nearest] - times)
+
+
+class SlotPlanner:
+    def __init__(self, analysis, levels):
+        self.analysis = analysis
+        self.grid = audio_grid(analysis.timing)
+        self.features = feature_columns(self.grid, analysis, levels)
+        self.design = design(self.features)
+        self.times = np.rint(self.grid.times * 1000).astype(int)
+        self.positions = section_positions(analysis, self.grid)
+        sections, clusters, bars, phases, _ = self.positions
+        self.allowed = ((self.grid.times >= .04) & (self.grid.times < analysis.duration - .035)
+                        & ~self.features["silent"].astype(bool))
+        groups = defaultdict(list)
+        for index in np.flatnonzero(self.allowed & (phases >= 0)):
+            groups[clusters[index], bars[index], phases[index]].append(index)
+        self.repeats = [np.array(group) for group in groups.values() if len(set(sections[group])) > 1]
+        self.models = load_model()
+        self.base_scores = {}
+        f = self.features
+        self.support = ((f["syl"] >= .55) | ((f["on_drums"] >= .55)
+                        & (np.maximum(f["on_bass"], f["on_other"]) >= .40)
+                        & (f["lv_drums"] + f["lv_other"] + f["lv_bass"] >= 2.)))
+        self.support &= np.isin(self.grid.ticks % TICKS, (0, 6))
+        self.syllable, self.syl_error = nearest_attack(
+            self.grid.times, [part.time for part in analysis.syllables or []])
+        self.stem_errors = {}
+        for stem in STEMS:
+            attacks = [x[0] for x in analysis.stem_onsets.get(stem, ())]
+            self.stem_errors[stem] = nearest_attack(self.grid.times, attacks)[1]
+        self.mix_error = nearest_attack(self.grid.times, [onset.time for onset in analysis.onsets])[1]
+
+    def prepare(self, name, anchors, note_source):
+        rules = DIFFICULTIES[name]
+        model = self.models[name]
+        if name not in self.base_scores:
+            logits = (self.design @ model.full if self.analysis.syllables
+                      else self.design[:, NO_SYLLABLES] @ model.no_syllables)
+            self.base_scores[name] = blend_repeats(np.clip(logits, -MAX_LOG_ODDS, MAX_LOG_ODDS), self.repeats)
+        odds = self.base_scores[name].copy()
+        if note_source == "vocals":
+            odds += VOCAL_BONUS * self.features["syl"]
+        odds[np.isin(self.times, [event.time for event in anchors])] += NESTING_BONUS[rules.rank]
+        prior = PRIORS[rules.rank]
+        patterns = tuple(pattern for pattern in model.patterns if usable_pattern(pattern, rules.rank))
+        return TemplatePlan(
+            self.times, odds, self.allowed, patterns, rules.min_gap_ms,
+            [(500, rules.burst), (1000, rules.peak), (2000, round(2 * prior.peak_2s)),
+             (4000, round(4 * prior.peak_4s))],
+            support=self.support, active_gap=ACTIVE_GAP_MS[rules.rank],
+        )
+
+    def events(self, chosen):
+        sections, clusters, bars, phases, bar_starts = self.positions
+        analysis = self.analysis
+        slots_by_syllable = {}
+        for slot in chosen:
+            index = self.syllable[slot]
+            if index < 0 or self.syl_error[slot] > min(.045, self.grid.periods[slot] / TICKS * .6):
+                continue
+            previous = slots_by_syllable.get(index)
+            if previous is None or self.syl_error[slot] < self.syl_error[previous]:
+                slots_by_syllable[index] = slot
+        syllables = {slot: int(index) for index, slot in slots_by_syllable.items()}
+        triplets = {slot // TICKS for slot in chosen if slot % TICKS in (4, 8)}
+        for slot in chosen:
+            time, period = self.grid.times[slot], self.grid.periods[slot]
+            evidence = {stem: float(self.features[f"on_{stem}"][slot]) for stem in STEMS}
+            syllable = syllables.get(slot)
+            if syllable is not None:
+                source, error = "vocals", self.syl_error[slot]
+                evidence["vocals"] = analysis.syllables[syllable].confidence
+            else:
+                source = max(evidence, key=evidence.get)
+                error = self.stem_errors[source][slot]
+                if not evidence[source]:
+                    source = min(STEMS, key=lambda stem: self.stem_errors[stem][slot])
+                    error = self.stem_errors[source][slot]
+                    if error > .0495:
+                        source = "mix" if self.mix_error[slot] <= .0495 else "pulse"
+                        error = self.mix_error[slot]
+                elif not np.isfinite(error):
+                    error = self.mix_error[slot]
+            yield Event(
+                int(self.times[slot]), (slot % TICKS) / TICKS, float(bar_starts[slot]),
+                (int(clusters[slot]), max(0, int(bars[slot]))), int(phases[slot]), int(sections[slot]),
+                max(evidence.values()), float(min(error, 1.)), evidence["vocals"],
+                beat=float(self.grid.beats[slot]), period=1000 * float(period),
+                pitch=analysis.melody_at(time + .064), accent=.72 * evidence["drums"] + .28 * evidence["bass"],
+                gesture_start=bool(syllable is not None and analysis.syllables[syllable].phrase_edge),
+                source=source, ternary=slot // TICKS in triplets, melodic_attack=evidence["other"],
+                syllable_index=syllable,
+            )

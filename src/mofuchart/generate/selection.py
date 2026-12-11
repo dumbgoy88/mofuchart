@@ -3,39 +3,45 @@
 from dataclasses import replace
 
 from mofuchart.analysis.vocals import for_note_source
-from mofuchart.difficulty import DIFFICULTIES, estimate_stars
+from mofuchart.difficulty import DIFFICULTIES, estimate_stars, star_prediction
 from mofuchart.evaluate import evaluate_chart
 from mofuchart.profiles import PROFILES
 from mofuchart.report import chart_metrics
 
-from . import generate_charts
+from . import generate_charts, star_window
+from .planner import DEFAULT_PLANNER, SlotPlanner
 
 CANDIDATE_STYLES = ("balanced", "classic-diva", "arcade", "vocal-focus", "melody-focus",
                     "percussion-focus", "denpa-chaos", "technical")
 
 
-def select_arrangement(analysis, names, seed, weights, style, *, note_source="auto"):
+def select_arrangement(analysis, names, seed, weights, style, *, note_source="auto",
+                       planner=DEFAULT_PLANNER, levels=None):
     weights = {**weights, "note_source": note_source}
+    prepared = SlotPlanner(analysis, levels or {}) if planner == "slots" else None
+    options = dict(planner=planner, slot_planner=prepared)
     if style != "auto":
         return (
-            generate_charts(analysis, names, replace(PROFILES[style], **weights), seed), style, {}, {},
+            generate_charts(analysis, names, replace(PROFILES[style], **weights), seed, **options), style, {}, {},
         )
     if "extreme" not in names or analysis.duration < 24:
-        return generate_charts(analysis, names, replace(PROFILES["balanced"], **weights), seed), "balanced", {}, {}
-    comparison, bundles = {}, {}
-    source_analysis = for_note_source(analysis, note_source)
+        charts = generate_charts(analysis, names, replace(PROFILES["balanced"], **weights), seed, **options)
+        return charts, "balanced", {}, {}
+    comparison, bundles, priorities = {}, {}, {}
+    source_analysis = analysis if prepared else for_note_source(analysis, note_source)
     for candidate in CANDIDATE_STYLES:
         profile = replace(PROFILES[candidate], **weights)
-        charts = generate_charts(analysis, names, profile, seed)
+        charts = generate_charts(analysis, names, profile, seed, **options)
         extreme = charts["extreme"]
         rating = estimate_stars(extreme, analysis.duration, DIFFICULTIES["extreme"])
         metrics = chart_metrics(extreme, source_analysis, rating)
         evaluation = evaluate_chart(extreme, analysis.duration, "extreme", analysis.sections)
         # Compare the full ladder, with emphasis on the Extreme candidate.
         # Audio alignment breaks close style matches, informed by the real stems.
-        overall = [evaluation["officialness"] if name == "extreme" else
-                   evaluate_chart(events, analysis.duration, name, analysis.sections)["officialness"]
-                   for name, events in charts.items()]
+        ladder = {name: evaluation if name == "extreme" else
+                  evaluate_chart(events, analysis.duration, name, analysis.sections)
+                  for name, events in charts.items()}
+        overall = [result["officialness"] for result in ladder.values()]
         score = (.58 * evaluation["officialness"] + .20 * sum(overall) / len(overall)
                  + 9 * (metrics["vocal_alignment"] or 1 - (metrics["ghost_fraction"] or 0))
                  + 5 * (metrics["vocal_coverage"] or 0)
@@ -46,6 +52,19 @@ def select_arrangement(analysis, names, seed, weights, style, *, note_source="au
             "file": f"candidates/extreme_{candidate}.json",
         }
         bundles[candidate] = charts
-    chosen = max(comparison, key=lambda candidate: comparison[candidate]["selection_score"])
+        if prepared:
+            hazards = sum(
+                sum(result["playability"].values()) + bool(
+                    result["measurements"].get("playfield", {}).get("crowded"))
+                for result in ladder.values()
+            )
+            hits = 0
+            for name, events in charts.items():
+                low, high = star_window(DIFFICULTIES[name].rank, profile.density)
+                hits += low <= star_prediction(events, analysis.duration) <= high
+            priorities[candidate] = (-hazards, hits, score)
+        else:
+            priorities[candidate] = (score,)
+    chosen = max(comparison, key=priorities.__getitem__)
     comparison[chosen]["selected"] = True
     return bundles[chosen], chosen, comparison, {name: b["extreme"] for name, b in bundles.items()}
