@@ -175,7 +175,7 @@ def place_slots(events, name, rank, profile, seed):
         score = (flags["target_overlaps"], crowded, flags["chain_target_overlaps"], flags["approach_conflicts"])
         if best is None or score < best[0]:
             best = score, placed
-        if not any(score) or (attempt >= 3 and not any(best[0][:3])):
+        if not any(score[:3]):
             break
     return best[1]
 

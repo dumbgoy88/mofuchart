@@ -97,7 +97,7 @@ def main():
                 failures += 1
                 print(f"{index}/{len(rows)} {song.key}: {type(error).__name__}: {error}", flush=True)
     print(f"Prepared {len(results)}/{len(rows)} fitted recordings in {monotonic() - started:.1f}s", flush=True)
-    if not args.prepare_only and results:
+    if not args.prepare_only and not failures and results:
         from mofuchart.benchmark.slot_training import train
         train([results[row[0].pv_id] for row in rows if row[0].pv_id in results], args.output,
               model, args.additional)
