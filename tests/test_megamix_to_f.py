@@ -284,3 +284,14 @@ def test_f_star_runs_keep_stock_spacing(tmp_path):
     # Every fourth star stays, so the run keeps an even 160 ms rhythm.
     assert [args[3] for _, args in hits] == [100000, 140000]
     assert hits[1][0] - hits[0][0] == 160
+
+
+def test_f_star_inside_a_button_stream_becomes_that_button(tmp_path):
+    words = [0x14012316, 1, 0, 58, 1000, 25]
+    for i, kind in enumerate((2, 2, 2, 12, 3, 3)):  # x x x * [] [] with the star 167 ms after x
+        words += [1, 100000 + (16700 * i if i < 4 else 16700 * 3 + 25000 * (i - 3)), 6, kind,
+                  100000 + 10000 * i, 135000, 0, 250000, 200, 1]
+    words += [1, 400000, 32, 0]
+    report = read_chart(struct.pack(f"<{len(words)}i", *words), "extreme", 5)
+    song = Song("Test", "", "", 120, tmp_path / "audio.ogg", 5, 0, (), (report.chart,))
+    assert [args[0] for _, args in inspect_dsc(write_dsc(song, report.chart))] == [2, 2, 2, 2, 3, 3]

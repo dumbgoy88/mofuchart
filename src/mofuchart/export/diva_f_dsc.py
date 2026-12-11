@@ -15,6 +15,9 @@ TARGET_FLYING_TIME, PV_BRANCH_MODE, MOVIE_PLAY, MOVIE_DISP = 58, 65, 67, 68
 # Stock f runs of seven or more stars are spaced 96-140 ms apart; denser runs (PH chain
 # pieces at 1/32 notes) can't be swiped one by one.
 MIN_STAR_GAP_MS = 90
+# Across every stock f script only three stars sit within 200 ms after one face button and
+# 300 ms before the next; inside a button stream the thumb can't reach the stick and back.
+WEDGED_STAR_LEAD_MS, WEDGED_STAR_EXIT_MS = 200, 300
 
 
 def _target(note: Note, flight: int, hold_length: int = -1, release: int = -1,
@@ -85,6 +88,18 @@ def _thin_star_runs(notes: tuple[Note, ...]) -> tuple[Note, ...]:
     return tuple(kept)
 
 
+def _face_wedged_stars(targets: list[tuple[Note, int]]) -> list[tuple[Note, int]]:
+    """Turn a lone star caught inside a fast face-button stream into the button before it."""
+    result = list(targets)
+    for i in range(1, len(targets) - 1):
+        (before, before_kind), (note, kind), (after, after_kind) = targets[i - 1:i + 2]
+        if (kind == STAR and STAR not in (before_kind, after_kind) and before.end_time is None
+                and note.time - before.time <= WEDGED_STAR_LEAD_MS
+                and after.time - note.time <= WEDGED_STAR_EXIT_MS):
+            result[i] = (note, before_kind)
+    return result
+
+
 def write_dsc(song: Song, chart: Chart, *, stock_pv: bool = False) -> bytes:
     chart = replace(chart, notes=_thin_star_runs(chart.notes))
     music, groups = target_schedule(song, chart)
@@ -115,18 +130,19 @@ def write_dsc(song: Song, chart: Chart, *, stock_pv: bool = False) -> bytes:
         if branch:
             commands[tick].extend((PV_BRANCH_MODE, 0))
     active_flight = 240_000 // rounded_bpm
-    for spawn, flight, members in groups:
+    folded = [_fold_chords(members) for _, _, members in groups]
+    singles = _face_wedged_stars([targets[0] for targets in folded])  # chords fold to one target
+    for (spawn, flight, _), (note, kind) in zip(groups, singles):
         tick = spawn * 100 + lead
         if flight != active_flight:
             commands[tick].extend((TARGET_FLYING_TIME, flight))
             active_flight = flight
-        for note, kind in _fold_chords(members):
-            length = note.end_time - note.time if note.end_time is not None else None
-            if length is None:
-                commands[tick].extend(_target(note, flight, kind=kind))
-            else:
-                commands[tick].extend(_target(note, flight, length * 100, kind=kind))
-                commands[tick + length * 100].extend(_target(note, flight, release=1, kind=kind))
+        if note.end_time is None:
+            commands[tick].extend(_target(note, flight, kind=kind))
+        else:
+            length = note.end_time - note.time
+            commands[tick].extend(_target(note, flight, length * 100, kind=kind))
+            commands[tick + length * 100].extend(_target(note, flight, release=1, kind=kind))
 
     commands[end].append(PV_END)
     commands[max(commands)].append(END)
