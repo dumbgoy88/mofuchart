@@ -33,8 +33,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh
+      - name: Install uv and the desktop libraries Qt expects from the host
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libegl1 libgl1 libopengl0 libxkbcommon0 \
+            libfontconfig1 libdbus-1-3 libpulse0
 
       - name: Check the tag matches pyproject.toml
         if: startsWith(github.ref, 'refs/tags/')
