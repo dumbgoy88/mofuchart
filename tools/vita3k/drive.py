@@ -27,6 +27,23 @@ def signature(path):
     return Image.open(path).convert("L").resize((96, 54))
 
 
+def kill_matching(pattern):
+    """pkill -f, sparing this process and its ancestors (whose command lines may quote the pattern)."""
+    spared, pid = set(), os.getpid()
+    while pid > 1:
+        spared.add(pid)
+        try:
+            pid = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    found = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
+    for victim in {int(p) for p in found} - spared:
+        try:
+            os.kill(victim, 15)
+        except OSError:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -35,14 +52,21 @@ def main():
     ap.add_argument("--song", type=int, default=0, help="D-pad Down presses from the first song")
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--refs", default="/mnt/G/mofuchart/vita3k_refs")
+    ap.add_argument("--hold", action="store_true",
+                    help="Stop at song select and leave Vita3K running (the list remembers the last song)")
+    ap.add_argument("--stop", action="store_true", help="Only stop a previous headless run")
     args = ap.parse_args()
+    if args.stop:
+        for pattern in ("gamescope --backend headless", "vpad.py"):
+            kill_matching(pattern)
+        return 0
     out = args.out
     os.makedirs(out, exist_ok=True)
     refs = {os.path.basename(p)[:-4]: signature(p) for p in glob.glob(args.refs + "/*.png")}
     fifo = os.path.join(out, "pad.fifo")
 
-    for pattern in ("gamescope --backend headless", "pad.py"):
-        subprocess.run(["pkill", "-f", pattern])
+    for pattern in ("gamescope --backend headless", "vpad.py"):
+        kill_matching(pattern)
     time.sleep(2)
     subprocess.Popen([sys.executable, os.path.join(HERE, "vpad.py"), fifo],
                      stdout=open(os.path.join(out, "vpad.log"), "w"), stderr=subprocess.STDOUT)
@@ -102,6 +126,10 @@ def main():
         elif name in ("home", "play"):
             send("A; WAIT 5000")
         elif name == "select":
+            if args.hold:
+                shot("select")
+                print(f"holding at song select; send pad commands to {fifo}", flush=True)
+                return 0
             for _ in range(args.difficulty):
                 send("RB 250; WAIT 1000")
             for _ in range(args.song):
