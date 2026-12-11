@@ -20,6 +20,8 @@ def main() -> int:
     app.setStyle("Fusion")
     app.setApplicationName("MofuChart")
     app.setOrganizationName("MofuChart")
+    # Lets Wayland match the window to an installed mofuchart.desktop launcher.
+    app.setDesktopFileName("mofuchart")
     font = QFont()
     font.setFamilies(["Inter", "Noto Sans CJK JP", "Sans Serif"])
     font.setPointSize(10)
