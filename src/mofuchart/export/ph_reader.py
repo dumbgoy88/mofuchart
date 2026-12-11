@@ -80,6 +80,7 @@ class Song:
     audio_offset_ms: int = 0
     video_offset_ms: int = 0
     vocals: tuple[str, ...] = ()
+    romanized_title: str = ""  # PH romanized_title / Mega Mix+ song_name_ro, when given
 
 
 @dataclass(frozen=True)
@@ -337,8 +338,10 @@ def read_song(folder: Path, *, youtube_cache: Path | None = None) -> Song:
     vocals = data.get("vocals", [])
     if not isinstance(vocals, list) or any(not isinstance(name, str) for name in vocals):
         vocals = []
+    romanized = data.get("romanized_title", "")
     return Song(title, artist, creator, bpm, audio, duration, preview, tempos,
-                tuple(chart for chart, _ in ordered), video, audio_offset, video_offset, tuple(vocals))
+                tuple(chart for chart, _ in ordered), video, audio_offset, video_offset, tuple(vocals),
+                romanized if isinstance(romanized, str) else "")
 
 
 def require_local_output(path: Path, game_dir: Path | None = None) -> None:

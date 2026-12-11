@@ -47,7 +47,8 @@ def _entry(
     song: Song, charts: tuple[Chart, ...], pv_id: int, sort_index: int, stock_pv: StockPV | None,
 ) -> dict[str, str]:
     stem = f"pv_{pv_id:03}"
-    title = single_line(song.title)
+    # The Vita list shows romaji when the source gives it (Kuu ni Naru, Kataomoi Samba).
+    title = single_line(song.romanized_title.strip() or song.title)
     vocals = (" ".join(name.casefold().split()) for name in song.vocals)
     chara = next((CHARACTERS[name] for name in vocals if name in CHARACTERS), "LEN")
     values = {

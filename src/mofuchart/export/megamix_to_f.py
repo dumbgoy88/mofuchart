@@ -180,6 +180,7 @@ def convert(
             preview = 0
         song = Song(fields.get("song_name", f"PV {pv_id}"), fields.get("songinfo.music", ""), "", bpm,
                     source, duration, min(round(preview * 1000), math.ceil(duration * 1000) - 1), (),
-                    tuple(report.chart for report in reports), vocals=vocals)
+                    tuple(report.chart for report in reports), vocals=vocals,
+                    romanized_title=fields.get("song_name_ro", ""))
         result = diva_f.export_model(song, output, stock_pv=stock_pv, **vita_options)
     return replace(result, warnings=(*warnings, *result.warnings))

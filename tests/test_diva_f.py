@@ -12,7 +12,7 @@ import soundfile as sf
 
 from mofuchart.audio import ffmpeg
 from mofuchart.cli import main
-from mofuchart.export import diva_f_media
+from mofuchart.export import diva_f, diva_f_media
 from mofuchart.export.diva_f_dsc import write_dsc
 from mofuchart.export.diva_f_profile import fill_charts, target_type
 from mofuchart.export.diva_f_pv import write_pv_database
@@ -265,3 +265,15 @@ def test_repatch_unlock_and_install(ph_song, tmp_path, monkeypatch, capsys):
     assert edited.read_bytes() == b"edited"
     assert unrelated.read_bytes() == b"preserve"
     assert not (target / UNLOCK_PATH).exists()
+
+
+def test_vita_song_list_prefers_romanized_title(ph_song):
+    info = json.loads((ph_song / "song.json").read_text(encoding="utf-8"))
+    info |= {"title": "Become Empty", "romanized_title": "Kuu ni Naru", "original_title": "くうになる"}
+    (ph_song / "song.json").write_text(json.dumps(info), encoding="utf-8")
+    song = read_song(ph_song)
+    assert song.romanized_title == "Kuu ni Naru"
+    entry = diva_f._entry(song, song.charts[:1], 700, 0, None)
+    assert (entry["song_name"], entry["song_name_reading"]) == ("Kuu ni Naru", "kuu ni naru")
+    plain = diva_f._entry(replace(song, romanized_title=""), song.charts[:1], 700, 0, None)
+    assert plain["song_name"] == "Become Empty"
