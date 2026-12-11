@@ -80,6 +80,17 @@ uv pip install --python "$PY" --no-cache --no-deps "$WORK"/wheel/mofuchart-"$VER
 
 # Trim: unused Qt modules (WebEngine, QML, 3D, designer tools...), headers, tests.
 "$PY" "$REPO/packaging/appimage/trim.py" "$APPDIR/usr/python/lib/python3.12/site-packages"
+
+# Host libraries Qt needs that desktops don't reliably have: VA-API for Qt's FFmpeg
+# (video preview) and the xcb-util family Qt 6 requires on X11. GL/EGL, X11 itself,
+# fontconfig, D-Bus and the audio server stay with the host, as is usual for AppImages.
+QTLIB="$APPDIR/usr/python/lib/python3.12/site-packages/PySide6/Qt/lib"
+for lib in libva.so.2 libva-drm.so.2 libxcb-cursor.so.0 libxcb-icccm.so.4 libxcb-image.so.0 \
+           libxcb-keysyms.so.1 libxcb-render-util.so.0 libxcb-util.so.1 libxkbcommon-x11.so.0; do
+    src="$(ldconfig -p | awk -v l="$lib" '$1==l && /x86-64/ && !f {print $NF; f=1}')"
+    [[ -n $src ]] || { echo "build host is missing $lib (needed for bundling)" >&2; exit 1; }
+    install -m644 "$(readlink -f "$src")" "$QTLIB/$lib"
+done
 "$PY" -m compileall -q -j0 "$APPDIR/usr/python/lib/python3.12/site-packages" >/dev/null || true
 
 # Static ffmpeg (GPL build: libx264 and libvorbis are needed by the exporters).
