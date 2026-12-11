@@ -13,7 +13,7 @@ from mofuchart.priors import PRIORS
 
 from .models import Event
 from .slot_features import (CELL, FEATURE_NAMES, NO_SYLLABLES, STEMS, TICKS, design, feature_columns,
-                            grid_from_beats, syllable_times)
+                            grid_from_beats, snap_strength, syllable_times)
 
 PLANNERS = ("legacy", "slots")
 DEFAULT_PLANNER = "legacy"
@@ -97,24 +97,21 @@ def audio_grid(timing):
     return grid_from_beats(beats, first_beat=first_beat)
 
 
-# Vocal-led cells are not limited to the official vocabulary: a sung line
-# may sit off the 8th grid (a flow behind the beat), so any 16th or triplet
-# position is allowed and the tier is enforced by spacing instead.
-VOCAL_SPACING = (6, 6, 4, 3, 3)  # minimum ticks between notes (12 per beat)
-VOCAL_POSITIONS = (0, 3, 4, 6, 8, 9)
+# Vocal-led charts put a note on every sung syllable (playtest: "every
+# syllable of every vocal should be a note"). Cells may use any of the 12
+# ticks so a flow ahead of or behind the beat stays where it is sung; each
+# tier is limited only by its minimum gap, converted to ticks.
+SYLLABLE_FORCE = 25.
 
 
 @cache
-def vocal_patterns(rank):
-    ticks = [beat * TICKS + tick for beat in (0, 1) for tick in VOCAL_POSITIONS]
-    spacing = VOCAL_SPACING[rank]
+def vocal_patterns(spacing):
     found = []
 
     def extend(pattern, start):
         found.append(tuple(pattern))
-        for index in range(start, len(ticks)):
-            if not pattern or ticks[index] - pattern[-1] >= spacing:
-                extend(pattern + [ticks[index]], index + 1)
+        for tick in range(start, CELL):
+            extend(pattern + [tick], tick + spacing)
     extend([], 0)
     return tuple(found)
 
@@ -339,6 +336,8 @@ class SlotPlanner:
                         & (f["lv_drums"] + f["lv_other"] + f["lv_bass"] >= 2.)))
         self.support &= np.isin(self.grid.ticks % TICKS, (0, 6))
         self.syllable_times = syllable_times(analysis)
+        self.syllable_ticks = snap_strength(self.grid.times, self.grid.ticks, self.syllable_times,
+                                            np.ones(len(self.syllable_times)), tuple(range(TICKS)), .06, .028)
         self.syllable, self.syl_error = nearest_attack(self.grid.times, self.syllable_times)
         self.exact_vocals, self.min_gap = False, 0
         self.stem_errors = {}
@@ -360,12 +359,12 @@ class SlotPlanner:
         allowed = self.allowed
         if note_source == "vocals" and self.analysis.syllables:
             f = self.features
-            # Notes may sit wherever the syllable lands, so no 8th collapse.
-            lead = f["syl"]
+            # Every syllable claims its nearest tick and must be charted.
+            lead = self.syllable_ticks
             sung = np.convolve((np.maximum(f["syl"], f["syl8"]) > .05).astype(float),
                                np.ones(2 * SUNG_REACH + 1), "same") > 0
             allowed = allowed & (~sung | (lead >= .3))
-            odds += VOCAL_BONUS * lead + WORD_START_BONUS * f["syl_ws"]
+            odds += VOCAL_BONUS * lead + WORD_START_BONUS * f["syl_ws"] + SYLLABLE_FORCE * (lead >= .3)
             low_end = np.maximum(f["on_drums"], f["on_bass"]) * (f["on_other"] < .3)
             odds += ~sung * (MELODY_BONUS * f["on_other"] - LOW_END_PENALTY * low_end)
         elif note_source == "vocals":
@@ -379,7 +378,8 @@ class SlotPlanner:
         odds[np.isin(self.times, [event.time for event in anchors])] += NESTING_BONUS[rules.rank]
         prior = PRIORS[rules.rank]
         if note_source == "vocals" and self.analysis.syllables:
-            patterns = vocal_patterns(rules.rank)
+            tick_ms = 1000 * float(np.median(self.grid.periods)) / TICKS
+            patterns = vocal_patterns(max(3, int(np.ceil(rules.min_gap_ms / tick_ms - 1e-6))))
         else:
             patterns = tuple(pattern for pattern in model.patterns if usable_pattern(pattern, rules.rank))
         return TemplatePlan(
@@ -400,17 +400,20 @@ class SlotPlanner:
         if not self.exact_vocals:
             return times
         measured = np.rint(self.syllable_times * 1000).astype(int)
+        targets = times.copy()
         for order, slot in enumerate(chosen):
-            index = syllables.get(slot)
-            if index is None:
-                continue
-            target = int(measured[index])
-            if abs(target - times[order]) > 50:
+            index = syllables.get(int(slot))
+            if index is not None and abs(int(measured[index]) - times[order]) <= 50:
+                targets[order] = measured[index]
+        # Accept a move only if it keeps the tier's gap to the previous final
+        # time and to the next note wherever that note may end up.
+        for order in range(len(times)):
+            if targets[order] == times[order]:
                 continue
             before = times[order - 1] if order else -10 ** 9
-            after = times[order + 1] if order + 1 < len(times) else 10 ** 9
-            if target - before >= self.min_gap and after - target >= self.min_gap:
-                times[order] = target
+            after = min(times[order + 1], targets[order + 1]) if order + 1 < len(times) else 10 ** 9
+            if targets[order] - before >= self.min_gap and after - targets[order] >= self.min_gap:
+                times[order] = targets[order]
         return times
 
     def events(self, chosen):

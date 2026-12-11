@@ -126,7 +126,14 @@ def generate_charts(analysis: Analysis, names, profile: Profile, seed: int, *,
     return {name: result[name] for name in names}
 
 
+# A sung line is one voice: playtests found vocal-led Extremes "way too many
+# multis and slides". Keep a few for accents and sweeps, not the official rate.
+VOCAL_MECHANICS = dict(multi_notes=.35, slides=.4)
+
+
 def generate_slots(analysis, names, profile, seed, planner):
+    if profile.note_source == "vocals" and analysis.syllables:
+        profile = replace(profile, **{knob: getattr(profile, knob) * scale for knob, scale in VOCAL_MECHANICS.items()})
     anchors, result = [], {}
     highest_rank = max(DIFFICULTIES[name].rank for name in names)
     for name, difficulty in DIFFICULTIES.items():
