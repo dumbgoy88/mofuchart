@@ -10,6 +10,8 @@ from scipy.signal import find_peaks
 from .models import Syllable, VocalWord
 
 MIN_SPACING = .055
+ALIGN_EARLY = .065
+ALIGN_LATE = .035
 
 
 @dataclass
@@ -176,3 +178,49 @@ def with_sustains(syllables: list[Syllable], novelty: Novelty) -> list[Syllable]
         duration = float((end - start) * step)
         result.append(replace(syllable, sustain=round(duration, 3) if duration >= .22 else 0.))
     return result
+
+
+def syllables_from_alignment(novelty: Novelty, words: list[VocalWord], readings: list[list[tuple[str, bool]]],
+                             aligned: dict, fallback: list[Syllable]) -> list[Syllable]:
+    """Place syllables at force-aligned letter onsets, tightened to the vocal attack.
+
+    CTC letter onsets come in 20 ms frames and a vowel-initial word tends to
+    start a frame or two late, so each onset moves to the strongest nearby
+    attack, preferring one slightly earlier. Words that did not align keep
+    their ASR-based syllables.
+    """
+    step, score = novelty.step, novelty.score
+    peaks = find_peaks(np.r_[0, score, 0], distance=max(1, round(.020 / step)))[0] - 1
+    peak_times = peaks * step
+    result = []
+    for index, (word, reading) in enumerate(zip(words, readings, strict=True)):
+        if not reading:
+            continue
+        if index not in aligned:
+            result.extend(part for part in fallback if part.word == index)
+            continue
+        onsets = aligned[index].parts
+        next_word = words[index + 1] if index + 1 < len(words) else None
+        for syllable, (time, (text, stressed)) in enumerate(zip(onsets, reading, strict=True)):
+            previous = result[-1].time if result else -1.
+            limit = onsets[syllable + 1] if syllable + 1 < len(onsets) else time + .1
+            near = (peak_times >= max(previous + MIN_SPACING, time - ALIGN_EARLY)) & \
+                   (peak_times <= min(time + ALIGN_LATE, limit - MIN_SPACING))
+            if near.any():
+                candidates = peaks[near]
+                offset = peak_times[near] - time
+                # An onset more often runs late than early.
+                cost = abs(offset) / np.where(offset < 0, ALIGN_EARLY, ALIGN_LATE)
+                frame = int(candidates[np.argmax(score[candidates] - .35 * cost)])
+                time = frame * step
+            elif time < previous + MIN_SPACING:
+                continue
+            frame = min(len(score) - 1, max(0, round(time / step)))
+            line_start = index == 0 or words[index - 1].line != word.line
+            line_end = next_word is None or next_word.line != word.line
+            edge = (syllable == 0 and line_start) or (syllable == len(reading) - 1 and line_end)
+            confidence = (.35 + .65 * score[frame]) * (.55 + .45 * word.confidence)
+            result.append(Syllable(round(float(time), 4), round(float(confidence), 3),
+                                   index, text, syllable == 0, stressed, edge))
+    result.sort(key=lambda part: part.time)
+    return with_sustains(result, novelty)

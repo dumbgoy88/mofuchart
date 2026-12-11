@@ -21,9 +21,11 @@ from mofuchart.audio import SAMPLE_RATE
 
 from . import VERSION, cache_directory, read_json, write_json
 from .models import Analysis, Syllable, VocalWord
-from .syllables import acoustic_syllables, measure, syllables_from_words, with_sustains
+from . import alignment
+from .syllables import (acoustic_syllables, measure, syllables_from_alignment, syllables_from_words,
+                        with_sustains)
 
-SYLLABLE_VERSION = "v13"
+SYLLABLE_VERSION = "v14"
 JAPANESE = re.compile(r"[ぁ-ゖァ-ヺー一-龯々]")
 KANA = re.compile(r"[ぁ-ゖァ-ヺー]")
 SMALL_KANA = "ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ"
@@ -273,6 +275,7 @@ def add_syllables(analysis: Analysis, get_voice, cached: bool, lyrics: str,
     samples = get_voice()
     novelty = measure(samples, SAMPLE_RATE, analysis.pitch, analysis.feature_step)
     words = []
+    forced = {}
     detected = None
     failed = False
     if model is not None and novelty.active.any():
@@ -307,6 +310,9 @@ def add_syllables(analysis: Analysis, get_voice, cached: bool, lyrics: str,
     if words:
         readings = [word_reading(word.text, detected) for word in words]
         syllables = syllables_from_words(novelty, words, readings)
+        forced = alignment.align(samples, SAMPLE_RATE, words, [[text for text, _ in reading] for reading in readings])
+        if forced:
+            syllables = syllables_from_alignment(novelty, words, readings, forced, syllables)
         if syllables:
             syllables = fill_transcript_gaps(novelty, words, syllables)
     else:
@@ -315,6 +321,8 @@ def add_syllables(analysis: Analysis, get_voice, cached: bool, lyrics: str,
         words = []
         syllables = acoustic_syllables(novelty)
     timing = f"Whisper ({Path(model).name}) + acoustics" if words else "acoustic"
+    if words and forced:
+        timing = f"Whisper ({Path(model).name}) + forced alignment ({len(forced)}/{len(words)} words)"
     if cached and not failed:
         write_json(path, {"vocal_words": [asdict(word) for word in words],
                           "syllables": [asdict(part) for part in syllables],

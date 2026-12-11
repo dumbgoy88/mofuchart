@@ -63,6 +63,7 @@ def nearest_strength(times, attacks, strengths, tolerance, *, periods=None):
 
 SYLLABLE_SIGMA = .028  # Estimated syllable onsets scatter by about 20-45 ms.
 SYLLABLE_LIMIT = .060
+ALIGNED_LIMIT = .025
 
 
 def snap_strength(times, ticks, attacks, strengths, lattice, limit, sigma):
@@ -97,6 +98,10 @@ def syllable_times(analysis, limit=.06, strength=.3):
     kick and hi-hat grid.
     """
     times = np.asarray([s.time for s in analysis.syllables or []], dtype=float)
+    if "forced alignment" in (getattr(analysis, "vocal_timing", None) or ""):
+        # Aligned syllables already sit on their attack; a wide search would
+        # hand a fast syllable its neighbor's attack.
+        limit = min(limit, ALIGNED_LIMIT)
     attacks = np.asarray([t for t, value in analysis.stem_onsets.get("vocals", ()) if value >= strength])
     if not len(times) or not len(attacks):
         return times

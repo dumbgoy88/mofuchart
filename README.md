@@ -14,7 +14,7 @@ uv sync
 
 For optional vocal, drum, bass, and other stems, run `uv sync --extra demucs`. The extra uses CPU PyTorch wheels on Linux. Demucs downloads its model on first use. The default `--separation auto` uses Demucs when installed and HPSS otherwise. Use `--separation hpss` to select the lightweight backend explicitly.
 
-Add `--extra lyrics` alongside `--extra demucs` to estimate syllables from local Whisper transcription and the vocal stem. MofuChart uses CPU int8 inference, prefers a cached multilingual model, and downloads `small` on first use when needed. The default without the extra estimates voiced syllables acoustically.
+Add `--extra lyrics` alongside `--extra demucs` to estimate syllables from local Whisper transcription and the vocal stem. MofuChart uses CPU int8 inference, prefers a cached multilingual model, and downloads `small` on first use when needed. Whisper only finds the words and their order. Syllable timing comes from forced alignment of each word's letters against the vocal stem with torchaudio's MMS aligner (the `demucs` extra provides it), which downloads a 1.2 GB model on first use. The default without the extra estimates voiced syllables acoustically.
 
 ## Desktop studio (GUI)
 
