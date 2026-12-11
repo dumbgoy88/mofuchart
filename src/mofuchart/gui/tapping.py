@@ -119,7 +119,7 @@ def controller_faces(pygame):
 class ControllerInput(QObject):
     """Poll game controllers through SDL on a background thread (no window)."""
 
-    pressed = Signal(object, bool, float)
+    pressed = Signal(object, bool, float, object)  # face or None, down, time, physical key
     status = Signal(str)
 
     def __init__(self, parent=None):
@@ -169,13 +169,14 @@ class ControllerInput(QObject):
                                      else "No controller connected")
                 elif event.type in (pygame.CONTROLLERBUTTONDOWN, pygame.CONTROLLERBUTTONUP):
                     if event.button in faces:
-                        self.pressed.emit(faces[event.button], event.type == pygame.CONTROLLERBUTTONDOWN, now)
+                        self.pressed.emit(faces[event.button], event.type == pygame.CONTROLLERBUTTONDOWN, now,
+                                          ("pad", event.instance_id, event.button))
                 elif event.type == pygame.CONTROLLERAXISMOTION and event.axis in (
                         pygame.CONTROLLER_AXIS_TRIGGERLEFT, pygame.CONTROLLER_AXIS_TRIGGERRIGHT):
                     down = event.value > 16000
                     if triggers.get(event.axis, False) != down:
                         triggers[event.axis] = down
-                        self.pressed.emit(None, down, now)
+                        self.pressed.emit(None, down, now, ("pad", event.instance_id, "axis", event.axis))
             time.sleep(.001)
         for pad in pads.values():
             pad.quit()
@@ -195,6 +196,7 @@ class TapLane(QWidget):
         self.live = []
         self.beats = np.array([])
         self.span = 4.
+        self.automatic = False
 
     def set_state(self, duration, position, guide, live, beats=None):
         self.duration, self.position, self.guide, self.live = max(duration, 1e-3), position, guide, live
@@ -225,7 +227,7 @@ class TapLane(QWidget):
         rows = lane.height() / 5
 
         def draw(tap, alpha):
-            faces = tap.buttons or (None,)
+            faces = (None,) if self.automatic or not tap.buttons else tap.buttons
             for face in faces:
                 row = 4 if face is None else face
                 color = QColor(AUTO_COLOR if face is None else FACE_COLORS[face])
@@ -237,6 +239,10 @@ class TapLane(QWidget):
                 painter.setBrush(color)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawEllipse(QPointF(x(tap.time), y), 7, 7)
+                if tap.multi > 1 and len(faces) < tap.multi:
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(color, 2))
+                    painter.drawEllipse(QPointF(x(tap.time), y), 11, 11)
 
         for row, name in enumerate(("△", "□", "✕", "○", "auto")):
             color = QColor(AUTO_COLOR if row == 4 else FACE_COLORS[row])
@@ -278,7 +284,7 @@ class TapPage(QWidget):
         self.duration = 1.
         self.rate = 1.
         self.presses = []
-        self.held = set()
+        self.held = {}
         self.mode = None  # None, "take" or "calibrate"
         self.take_start = 0.
         self.clicks = []
@@ -295,7 +301,7 @@ class TapPage(QWidget):
         layout.setContentsMargins(18, 16, 18, 16)
         intro = QLabel(
             "Play the song and tap where notes belong. W A S D, I J K L or the arrow keys pick triangle, square, "
-            "cross and circle; Space lets MofuChart choose. On a controller, use the face buttons or d-pad, and "
+            "cross and circle; Space lets MofuChart choose (Buttons: Automatic makes every key automatic). On a controller, use the face buttons or d-pad, and "
             "the shoulder buttons or triggers for automatic. Press two buttons together for a multi; hold for a "
             "hold note. Each take replaces the taps in the range it covers. Untapped parts stay automatic.")
         intro.setWordWrap(True)
@@ -318,13 +324,22 @@ class TapPage(QWidget):
         self.target.setCurrentIndex(self.target.findData("extreme"))
         self.target.currentIndexChanged.connect(self.options_changed)
         row.addWidget(self.target)
-        self.use_buttons = QCheckBox("Use my buttons")
-        self.use_buttons.setChecked(True)
-        self.use_buttons.toggled.connect(self.options_changed)
+        row.addWidget(QLabel("Buttons"))
+        self.use_buttons = QComboBox()
+        self.use_buttons.addItem("As pressed", True)
+        # Fast streams are played alternating d-pad and face buttons; any key
+        # then just means "a note here".
+        self.use_buttons.addItem("Automatic (any button)", False)
+        self.use_buttons.setToolTip("Automatic: every key and controller button just places a note, so you can "
+                                    "alternate d-pad and face buttons on fast notes. MofuChart picks the buttons. "
+                                    "Pressing two at once still asks for a multi.")
+        self.use_buttons.setCurrentIndex(0 if settings.value("tap_use_buttons", "true") in (True, "true") else 1)
+        self.use_buttons.currentIndexChanged.connect(self.options_changed)
         row.addWidget(self.use_buttons)
         layout.addLayout(row)
 
         self.lane = TapLane()
+        self.lane.automatic = not self.use_buttons.currentData()
         self.lane.seek.connect(self.seek_song)
         layout.addWidget(self.lane, 1)
 
@@ -389,7 +404,9 @@ class TapPage(QWidget):
                 except (OSError, ValueError, KeyError):
                     self.guide = TapGuide()
             self.target.setCurrentIndex(max(0, self.target.findData(self.guide.target)))
-            self.use_buttons.setChecked(self.guide.use_buttons)
+            if self.guide.taps:
+                self.use_buttons.setCurrentIndex(0 if self.guide.use_buttons else 1)
+        self.lane.automatic = not self.use_buttons.currentData()
         if media is not None:
             self.set_media(media)
         self.refresh()
@@ -407,10 +424,13 @@ class TapPage(QWidget):
     def save(self):
         if self.digest is not None:
             self.guide.target = self.target.currentData()
-            self.guide.use_buttons = self.use_buttons.isChecked()
+            self.guide.use_buttons = self.use_buttons.currentData()
             self.guide.save(guide_file(self.audio_path, self.digest))
 
     def options_changed(self, *_):
+        self.settings.setValue("tap_use_buttons", bool(self.use_buttons.currentData()))
+        self.lane.automatic = not self.use_buttons.currentData()
+        self.lane.update()
         if self.guide.taps:
             self.save()
         self.update_status()
@@ -456,7 +476,7 @@ class TapPage(QWidget):
 
     def begin(self, mode, path, rate, start):
         self.mode, self.rate, self.take_start = mode, rate, start
-        self.presses, self.held = [], set()
+        self.presses, self.held = [], {}
         self.clock.reset()
         self.player.setSource(QUrl.fromLocalFile(str(path)))
         self.player.setPosition(round(start / rate * 1000))
@@ -478,8 +498,8 @@ class TapPage(QWidget):
         self.timer.stop()
         self.play_button.setText("▶ Tap from here")
         self.calibrate_button.setText("Calibrate…")
-        for button in list(self.held):  # Close presses still held at stop.
-            self.presses.append(Press(media_now or 0., button, False))
+        for key, button in list(self.held.items()):  # Close presses still held at stop.
+            self.presses.append(Press(media_now or 0., button, False, key))
         if mode == "calibrate":
             delay = calibrate(self.clicks, [p.time for p in self.presses if p.down])
             if delay is None:
@@ -522,23 +542,24 @@ class TapPage(QWidget):
                 return True
             if key in KEYS:
                 if not event.isAutoRepeat():
-                    self.press(KEYS[key], event.type() == QEvent.Type.KeyPress, time.perf_counter())
+                    self.press(KEYS[key], event.type() == QEvent.Type.KeyPress, time.perf_counter(), ("key", int(key)))
                 return True
         return super().eventFilter(watched, event)
 
-    def controller_press(self, button, down, now):
+    def controller_press(self, button, down, now, key):
         if self.mode:
-            self.press(button, down, now)
+            self.press(button, down, now, key)
 
-    def press(self, button, down, now):
+    def press(self, button, down, now, key=None):
         media = self.clock.media_time(now)
         if media is None:
             return
+        key = button if key is None else key
         if down:
-            self.held.add(button)
+            self.held[key] = button
         else:
-            self.held.discard(button)
-        self.presses.append(Press(media, button, down))
+            self.held.pop(key, None)
+        self.presses.append(Press(media, button, down, key))
 
     def set_controller_status(self, text):
         self.controller_status = text

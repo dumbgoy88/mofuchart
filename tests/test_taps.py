@@ -9,7 +9,7 @@ def test_presses_pair_releases_and_merge_chords():
     presses = [Press(1.000, 2, True), Press(1.020, 3, True), Press(1.100, 2, False), Press(1.110, 3, False),
                Press(2.000, None, True), Press(2.900, None, False)]
     taps = presses_to_taps(presses, latency=.05)
-    assert taps[0] == Tap(.96, (2, 3), 1.05)
+    assert taps[0] == Tap(.96, (2, 3), 1.05, multi=2)
     assert taps[1] == Tap(1.95, (), 2.85)
 
 
@@ -49,3 +49,23 @@ def test_snap_prefers_sounds_and_keeps_the_take_spacing():
 def test_short_and_held_taps():
     assert hold_ms(Tap(1., (), 1.1), .5) == 0
     assert hold_ms(Tap(1., (), 1.6), .5) == 600
+
+
+def test_alternating_keys_for_one_face_make_separate_taps():
+    # D-pad down, then cross, overlapping: both are face 2 but distinct keys.
+    presses = [Press(1.00, 2, True, "dpad"), Press(1.08, 2, True, "cross"),
+               Press(1.10, 2, False, "dpad"), Press(1.16, 2, True, "dpad"),
+               Press(1.17, 2, False, "cross"), Press(1.20, 2, False, "dpad")]
+    taps = presses_to_taps(presses)
+    assert [tap.time for tap in taps] == [1.0, 1.08, 1.16] and all(tap.multi == 1 for tap in taps)
+
+
+def test_two_keys_together_ask_for_a_multi_even_when_automatic():
+    from mofuchart.generate.buttons import apply_guide_buttons
+    from mofuchart.generate.models import Event
+
+    taps = presses_to_taps([Press(1.0, 1, True, "left"), Press(1.01, 3, True, "circle")])
+    assert taps[0].multi == 2 and taps[0].buttons == (1, 3)
+    event = Event(1000, 0., 0., (0, 0), 0, 0, 1., 0., 0., buttons=(2,), guide_multi=2)
+    apply_guide_buttons([event])
+    assert len(event.buttons) == 2 and event.buttons[0] == 2

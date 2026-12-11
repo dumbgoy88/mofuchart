@@ -29,6 +29,7 @@ class Tap:
     time: float  # seconds, song time, latency-corrected
     buttons: tuple[int, ...] = ()  # faces 0-3 (triangle, square, cross, circle); empty = automatic
     release: float | None = None
+    multi: int = 1  # keys pressed together; 2+ asks for a multi-note even with automatic buttons
 
 
 @dataclass
@@ -73,7 +74,8 @@ class TapGuide:
         if target not in DIFFICULTIES:
             raise ValueError(f"Unknown tap guide difficulty {target!r}")
         taps = [Tap(float(tap["time"]), tuple(int(b) for b in tap.get("buttons", ()) if 0 <= int(b) <= 3),
-                    None if tap.get("release") is None else float(tap["release"])) for tap in data.get("taps", ())]
+                    None if tap.get("release") is None else float(tap["release"]),
+                    max(1, min(4, int(tap.get("multi", 1))))) for tap in data.get("taps", ())]
         covered = merge_ranges([(float(a), float(b)) for a, b in data.get("covered", ())])
         return cls(sorted(taps, key=lambda tap: tap.time), covered, target, bool(data.get("use_buttons", True)))
 
@@ -117,10 +119,18 @@ class Press:
     time: float  # seconds on the playback clock, before latency correction
     button: int | None  # face 0-3, or None for automatic
     down: bool
+    key: object = None  # physical key or pad button; defaults to the face
+
+    @property
+    def source(self):
+        return self.button if self.key is None else self.key
 
 
 def presses_to_taps(presses, latency: float = 0., rate: float = 1.) -> list[Tap]:
     """Pair downs with releases, merge near-simultaneous downs into chords.
+
+    Presses pair by physical key, so alternating two keys for the same face
+    (d-pad down, then cross) gives two taps even when the presses overlap.
 
     `time` is media time of a file played at `rate` (0.5 = half speed); the
     latency is measured on the same clock, so it is removed before scaling.
@@ -132,13 +142,13 @@ def presses_to_taps(presses, latency: float = 0., rate: float = 1.) -> list[Tap]
     downs = []
     for press in sorted(presses, key=lambda p: p.time):
         if press.down:
-            if press.button in held:
+            if press.source in held:
                 continue
             entry = [press.time, press.button, None]
-            held[press.button] = entry
+            held[press.source] = entry
             downs.append(entry)
-        elif press.button in held:
-            held.pop(press.button)[2] = press.time
+        elif press.source in held:
+            held.pop(press.source)[2] = press.time
     taps = []
     group = []
     for entry in downs + [None]:
@@ -149,7 +159,8 @@ def presses_to_taps(presses, latency: float = 0., rate: float = 1.) -> list[Tap]
             start = float(np.mean([item[0] for item in group]))
             buttons = tuple(sorted({item[1] for item in group if item[1] is not None}))
             releases = [item[2] for item in group if item[2] is not None]
-            taps.append(Tap(round(song(start), 4), buttons, round(song(min(releases)), 4) if releases else None))
+            taps.append(Tap(round(song(start), 4), buttons, round(song(min(releases)), 4) if releases else None,
+                            min(4, len(group))))
         group = [entry] if entry is not None else []
     return taps
 

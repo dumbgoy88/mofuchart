@@ -51,7 +51,8 @@ The screenshots use a synthesized test song.
 
 - W A S D, I J K L or the arrow keys enter △ □ × ○. Space lets MofuChart choose the button.
 - A controller works through SDL (`pygame-ce`, part of the `gui` extra): face buttons and the d-pad enter △ □ × ○ by position (north, west, south, east). Shoulder buttons and triggers are automatic.
-- Press two buttons together for a multi. Hold a button for a hold note. Esc stops.
+- Set **Buttons** to **Automatic (any button)** to make every key and controller button just place a note, so you can alternate d-pad and face buttons on fast streams. MofuChart picks the buttons, and two keys pressed together still make a multi.
+- Press two buttons together for a multi. Hold a button for a hold note. Esc stops. Presses pair by physical key, so overlapping presses on two keys for the same button still count as two notes.
 
 Each take replaces the taps in the range it covered. **Undo take** restores the previous taps. Taps are saved per audio file under `~/.local/share/mofuchart/taps/`. **Generate with taps** charts with the slot planner. Each tap snaps to the nearest 16th or triplet slot that has a sound, keeping the spacing between your taps. In tapped ranges, only tapped slots get notes. The chosen difficulty and every one above it keep every tap that fits the tier's speed limits, with your buttons, multis and holds. Lower difficulties thin your taps and choose their own buttons. Untapped parts stay automatic. The CLI accepts the same file with `mofuchart generate … --taps FILE`.
 

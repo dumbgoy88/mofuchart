@@ -382,8 +382,16 @@ def assign_buttons(events: list[Event], analysis: Analysis, difficulty: Difficul
 
 
 def apply_guide_buttons(events):
-    """The player's own button choice wins over the authored word."""
+    """The player's own button choice wins over the authored word.
+
+    With automatic buttons, keys pressed together still ask for a multi:
+    the authored face gains a neighbor on the controller diamond.
+    """
     for e in events:
-        if e.guide_buttons:
+        if e.guide_buttons and len(e.guide_buttons) >= min(e.guide_multi, 2):
             e.buttons = tuple(e.guide_buttons)
+            e.chain, e.chain_beats = [], 0.
+        elif e.guide_multi >= 2:
+            face = e.guide_buttons[0] if e.guide_buttons else e.buttons[0] if e.buttons[0] < 4 else 0
+            e.buttons = (face, BUTTON_RING[(BUTTON_RING.index(face) + 1) % 4])
             e.chain, e.chain_beats = [], 0.

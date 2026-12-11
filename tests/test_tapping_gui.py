@@ -33,6 +33,11 @@ def page(app, tmp_path, monkeypatch):
     widget.shutdown()
 
 
+def test_automatic_mode_is_remembered(page):
+    page.use_buttons.setCurrentIndex(1)
+    assert page.lane.automatic and page.settings.value("tap_use_buttons") in (False, "false")
+
+
 def test_clock_ignores_report_jitter():
     clock = tapping.PlaybackClock()
     for i, jitter in enumerate((0, 12, -3, 25, 1, 0, -8)):

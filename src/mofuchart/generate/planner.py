@@ -526,4 +526,4 @@ class SlotPlanner:
             return dict(tapped=True)
         tap = self.guide.taps[index]
         return dict(tapped=True, guide_buttons=tap.buttons if self.guide.use_buttons else (),
-                    guide_hold=hold_ms(tap, float(self.grid.periods[slot])) or -1)
+                    guide_hold=hold_ms(tap, float(self.grid.periods[slot])) or -1, guide_multi=tap.multi)

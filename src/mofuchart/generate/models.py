@@ -40,3 +40,4 @@ class Event:
     tapped: bool = False
     guide_buttons: tuple[int, ...] = ()
     guide_hold: int = 0
+    guide_multi: int = 1
