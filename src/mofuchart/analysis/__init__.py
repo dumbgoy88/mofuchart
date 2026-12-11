@@ -21,7 +21,7 @@ from .structure import section_structure
 from .timing import estimate_timing, override_timing
 from .vocals import vocal_stem_features
 
-VERSION = "v10"
+VERSION = "v11"
 STEREO_VOCAL_CACHE_VERSION = "v1-stereo-voice-htdemucs"
 
 
@@ -86,12 +86,14 @@ def extract(path: Path, digest: str, backend: str, *, receive_voice=None, receiv
     for start, end in silence:
         vocal[round(start / STEP):round(end / STEP)] = 0
     weights = {}
-    # Keep the editor beat grid stable when the user switches separation backends.
     for onset in mix_onsets:
         weights[onset.time] = max(
             weights.get(onset.time, 0), onset.confidence * (onset.bass + 0.4 * onset.percussion)
         )
-    timing = estimate_timing(pulse, bass, refined, STEP, duration, np.array([weights[t] for t in refined]))
+    timing = estimate_timing(
+        pulse, bass, refined, STEP, duration, np.array([weights[t] for t in refined]),
+        stem_onsets=stem_onsets,
+    )
     sections = section_structure(abs(harmonic), intensity, vocal, timing, duration, HOP)
     return Analysis(
         digest, duration, integrated_loudness(path), timing, onsets, sections, silence, STEP,

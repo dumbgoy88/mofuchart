@@ -71,8 +71,8 @@ def test_tempo_change(tmp_path):
     part_b = np.arange(12.1, 24, .4)
     write_clicks(path, np.r_[part_a, part_b], 24)
     timing = analyze(path, cached=False).timing
-    assert any(segment.bpm == pytest.approx(120, abs=1) for segment in timing.segments)
-    assert any(segment.bpm == pytest.approx(150, abs=1) for segment in timing.segments)
+    assert [segment.bpm for segment in timing.segments] == [120., 150.]
+    assert timing.segments[1].start == pytest.approx(part_b[0], abs=.02)
     assert max(min(abs(np.asarray(timing.beats) - beat)) for beat in np.r_[part_a, part_b]) <= .020
 
 
@@ -98,14 +98,43 @@ def test_steady_tempo_checks_an_alternative_to_the_autocorrelation_peak():
     assert max(min(abs(measured - beat)) for beat in beats[::4]) <= step
 
 
-def test_precise_fractional_tempo_does_not_snap_when_it_would_drift():
-    from mofuchart.analysis.timing import steady_pulse
+def test_weighted_stem_attacks_recover_a_dotted_quarter_pulse():
+    from mofuchart.analysis.timing import estimate_timing, tracked_bpm
 
+    step, duration, phase = .005, 48., .13
+    period = 60 / 188.
+    beats = np.arange(phase, duration, period)
+    dotted = np.arange(phase, duration, 1.5 * period)
+    pulse = np.zeros(round(duration / step))
+    pulse[np.rint(dotted / step).astype(int)] = 1.
+    accents = np.zeros_like(pulse)
+    accents[np.rint(beats[::4] / step).astype(int)] = 1.
+    stems = {"drums": np.c_[dotted, np.ones(len(dotted))],
+             "bass": np.c_[beats, np.ones(len(beats))]}
+    assert tracked_bpm(pulse, step) == pytest.approx(188 * 2 / 3, abs=.5)
+    timing = estimate_timing(pulse, accents, dotted, step, duration, np.ones(len(dotted)), stem_onsets=stems)
+    assert timing.bpm == 188.
+    assert len(timing.segments) == 1
+    assert max(min(abs(np.asarray(timing.downbeats) - b)) for b in beats[::4]) <= .005
+
+
+def test_noisy_fractional_tempo_stays_single_segment_without_drift():
+    from mofuchart.analysis.timing import estimate_timing
+
+    step, duration, phase = .005, 92., .12
     expected = 126.13
-    beats = np.arange(.12, 90, 60 / expected)
-    detected, offset = steady_pulse(beats, np.ones(len(beats)), 126, 90)
-    assert detected == pytest.approx(expected)
-    assert offset % (60 / detected) == pytest.approx(.12)
+    beats = np.arange(phase, duration, 60 / expected)
+    pulse = np.zeros(round(duration / step))
+    pulse[np.rint(beats / step).astype(int)] = np.tile([1., .5, .5, .5], len(beats))[:len(beats)]
+    rng = np.random.default_rng(2)
+    noise = rng.uniform(29., 56., 100)
+    transients = np.r_[beats + rng.normal(0., .004, len(beats)), noise]
+    weights = np.r_[np.ones(len(beats)), np.full(len(noise), .35)]
+    order = np.argsort(transients)
+    timing = estimate_timing(pulse, pulse, transients[order], step, duration, weights[order])
+    assert len(timing.segments) == 1
+    assert timing.bpm == pytest.approx(expected, abs=.012)
+    assert max(min(abs(np.asarray(timing.beats) - b)) for b in beats) <= .008
 
 
 def test_section_recurrence_distinguishes_arrangements_with_shared_chords():

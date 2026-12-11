@@ -1,10 +1,9 @@
 """Estimate pulse, bar phase and piecewise tempo from percussive evidence."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
-import librosa
 import numpy as np
-from scipy.ndimage import median_filter
+from scipy.ndimage import gaussian_filter1d
 from scipy.signal import correlate, find_peaks
 
 from .models import Analysis, TempoSegment, TimingMap
@@ -44,195 +43,272 @@ def bar_phase(accents: np.ndarray, beats: np.ndarray, step: float) -> tuple[int,
     return meter, phase
 
 
-def steady_pulse(
-    transients: np.ndarray, weights: np.ndarray, bpm: float, duration: float,
-) -> tuple[float, float] | None:
-    """Lock to one exact tempo only if the phase persists across the recording."""
-    if len(transients) < 12 or not np.any(weights):
-        return None
-    phases = np.arange(-0.02 * bpm, 0.02 * bpm + 0.0125, 0.025) + bpm
-    wave = np.exp((2j * np.pi / 60) * phases[:, None] * transients)
-    totals = wave @ weights
-    best = int(np.argmax(abs(totals)))
-    reference = np.angle(totals[best])
-    if abs(totals[best]) / sum(weights) < 0.065:
-        return None
-    bins = np.minimum(7, (transients * 8 / duration).astype(int))
-    angles = np.array([np.angle(wave[best, bins == i] @ weights[bins == i]) for i in range(8)])
-    if np.count_nonzero(np.cos(angles - reference) >= 0.85) < 7:
-        return None
-    locked = float(phases[best])
-    period = 60 / locked
-    # When syncopation competes with the main pulse, anchor to an actual attack
-    # rather than the circular mean between the two rhythms.
-    center = reference * period / (2 * np.pi)
-    options = center + np.linspace(-0.26, 0.26, 105) * period
-    error = (transients[None, :] - options[:, None] + period / 2) % period - period / 2
-    support = np.exp(-0.5 * (error / 0.023) ** 2) @ (weights * (weights + 0.15))
-    anchor = float(options[np.argmax(support)])
-    indexes = np.rint((transients - anchor) / period)
-    matched = abs(transients - anchor - indexes * period) < 0.026
-    if np.count_nonzero(matched) >= 8 and np.ptp(transients[matched]) > duration * 0.75:
-        observed, beat_numbers, support = transients[matched], indexes[matched], weights[matched]
-        period, anchor = np.polyfit(beat_numbers, observed, 1, w=support)
-        locked = float(60 / period)
-        clean_bpm = round(locked * 2) / 2
-        clean_period = 60 / clean_bpm
-        offsets = observed - beat_numbers * clean_period
-        clean_anchor = float(np.average(offsets, weights=support ** 2))
-        fit_error = np.sqrt(np.average((observed - anchor - beat_numbers * period) ** 2, weights=support ** 2))
-        clean_error = np.sqrt(np.average((offsets - clean_anchor) ** 2, weights=support ** 2))
-        drift = abs(clean_period - period) * np.ptp(beat_numbers)
-        if drift <= .010 and clean_error <= fit_error + .001:
-            locked, anchor = clean_bpm, clean_anchor
-    return locked, anchor
+@dataclass(frozen=True)
+class PulseFit:
+    bpm: float
+    phase: float
+    support: float
+
+    @property
+    def beat(self) -> float:
+        return 60 / self.bpm
+
+
+ONSET_WEIGHTS = {"drums": 1., "bass": .6, "other": .5, "vocals": .3}
+COMB_WIDTH = .012
+PHASE_BINS = 256
+
+
+def comb_errors(times, period, phase):
+    phase_distance = (times - phase) / period
+    return (phase_distance - np.rint(phase_distance)) * period
+
+
+def comb_hits(times, period, phase):
+    return np.exp(-.5 * (comb_errors(times, period, phase) / COMB_WIDTH) ** 2)
+
+
+def fit_eighth_phases(times, weights, bpms):
+    """Fold into phase histograms and convolve all offsets at once."""
+    phases = []
+    harmonics = np.arange(PHASE_BINS // 2 + 1)
+    # Bound temporary arrays independently of the number of tempo candidates.
+    for rates in np.array_split(bpms, max(1, (len(bpms) + 31) // 32)):
+        cycles = rates[:, None] * times / 30
+        positions = (cycles % 1) * PHASE_BINS
+        bins = positions.astype(int)
+        fraction = positions - bins
+        rows = np.arange(len(rates))[:, None] * PHASE_BINS
+        left = np.bincount((rows + bins).ravel(), (weights * (1 - fraction)).ravel(),
+                           minlength=len(rates) * PHASE_BINS)
+        right = np.bincount((rows + (bins + 1) % PHASE_BINS).ravel(), (weights * fraction).ravel(),
+                            minlength=len(rates) * PHASE_BINS)
+        histogram = (left + right).reshape(-1, PHASE_BINS)
+        kernel = np.exp(-.5 * (2 * np.pi * COMB_WIDTH * rates[:, None] / 30 * harmonics) ** 2)
+        density = np.fft.irfft(np.fft.rfft(histogram) * kernel)
+        phases.extend(np.argmax(density, axis=1) * (30 / PHASE_BINS) / rates)
+    return np.asarray(phases)
+
+
+def candidate_bpms(base):
+    candidates = set()
+    for ratio in (1, 2, .5, 1.5, 2 / 3, 4 / 3, .75, 3, 1 / 3):
+        rate = base * ratio
+        while rate < 75:
+            rate *= 2
+        while rate > 230:
+            rate /= 2
+        for octave in (.5, 1, 2):
+            if 75 <= rate * octave <= 230:
+                candidates.add(round(rate * octave, 2))
+    return sorted(candidates)
+
+
+def tracked_bpm(pulse, step):
+    lags, strength = periodicity(pulse, step)
+    bpms = 60 / (lags * step)
+    prior = np.exp(-.5 * (np.log2(bpms / 125) / .8) ** 2)
+    return float(bpms[np.argmax(strength * prior)])
+
+
+def refine_eighths(times, weights, bpm, phase):
+    """Refine beyond the tempo search step and snap only within a drift budget."""
+    period = 30 / bpm
+    numbers = np.rint((times - phase) / period)
+    for _ in range(3):
+        errors = times - (phase + numbers * period)
+        support = weights * np.exp(-.5 * (errors / COMB_WIDTH) ** 2)
+        center = np.average(numbers, weights=support)
+        shifted = numbers - center
+        variance = support @ shifted**2
+        if variance <= 0:
+            break
+        correction = (support * errors) @ shifted / variance
+        period += correction
+        phase += np.average(errors, weights=support) - correction * center
+
+    bpm = 30 / period
+    rounded = round(bpm * 2) / 2
+    drift = abs(30 / rounded - period) * np.ptp(numbers)
+    if drift <= .010:
+        phase += (period - 30 / rounded) * np.average(numbers, weights=support)
+        bpm = rounded
+    bpm = round(float(bpm), 3)
+    return bpm, phase % (30 / bpm)
+
+
+def fit_pulse(times, weights, base, stems, extra_base=None):
+    candidates = set(candidate_bpms(base))
+    if extra_base is not None:
+        candidates.update(candidate_bpms(extra_base))
+    rates = (np.array(sorted(candidates))[:, None] * np.linspace(.985, 1.015, 31)).ravel()
+    phases = fit_eighth_phases(times, weights, rates)
+    beats = 60 / rates[:, None]
+    eighth = comb_hits(times, beats / 2, phases[:, None]) @ weights / weights.sum()
+    # An eighth-grid fit has two equivalent beat phases. Score both.
+    phases_on_beat = (phases[:, None] + beats * np.array([0, .5]))[:, :, None]
+    quarters = comb_hits(times, beats[:, None, :], phases_on_beat) @ weights / weights.sum()
+    triplets = comb_hits(times, beats[:, None, :] / 3, phases_on_beat) @ weights / weights.sum()
+    scores = eighth[:, None] + .5 * quarters - .25 * np.maximum(0, triplets - eighth[:, None])
+    # Resolve close octave ties using the established pulse, with a soft
+    # penalty at the extremes of the playable beat range.
+    scores = scores.max(axis=1) - .12 * np.maximum.reduce([
+        np.log2(100 / rates), np.log2(rates / 200), np.zeros_like(rates),
+    ]) - .035 * abs(np.log2(rates / base))
+    best = rates[np.argmax(scores)]
+
+    fine = best * np.linspace(.997, 1.003, 121)
+    fine_phases = fit_eighth_phases(times, weights, fine)
+    fine_scores = comb_hits(times, 30 / fine[:, None], fine_phases[:, None]) @ weights
+    index = int(np.argmax(fine_scores))
+    bpm, phase = refine_eighths(times, weights, fine[index], fine_phases[index])
+    beat = 60 / bpm
+    options = phase + np.arange(24) * beat / 24
+    scores = comb_hits(times, beat / 2, options[:, None]) @ weights / weights.sum()
+    for name, scale in (("drums", 1.), ("bass", .5)):
+        attacks, strengths = stems[name]
+        if strengths.sum() > 0:
+            scores += scale * (comb_hits(attacks, beat, options[:, None]) @ strengths / strengths.sum())
+    if not any(stems[name][1].size for name in ("drums", "bass")):
+        scores += .5 * (comb_hits(times, beat, options[:, None]) @ weights / weights.sum())
+    phase = float(options[np.argmax(scores)] % beat)
+    support = float(comb_hits(times, beat / 2, phase) @ weights / weights.sum())
+    return PulseFit(bpm, phase, support)
+
+
+def timing_evidence(transients, weights, stem_onsets):
+    stems = {}
+    times, strengths = [], []
+    for name, scale in ONSET_WEIGHTS.items():
+        attacks = np.asarray(stem_onsets.get(name, ())).reshape(-1, 2)
+        stems[name] = attacks.T
+        times.extend(attacks[:, 0])
+        strengths.extend(scale * attacks[:, 1])
+    if not any(strengths):
+        return transients, weights, stems
+    order = np.argsort(times)
+    return np.asarray(times)[order], np.asarray(strengths)[order], stems
+
+
+def tempo_regions(pulse, step, times, weights, stems, duration, base, stem_base=None):
+    def window_fit(start, end, baseline=None):
+        index = slice(*np.searchsorted(times, [start, end]))
+        local_stems = {name: (t[(t >= start) & (t < end)], w[(t >= start) & (t < end)])
+                       for name, (t, w) in stems.items()}
+        local_base = tracked_bpm(pulse[round(start / step):round(end / step)], step)
+        return fit_pulse(times[index] - start, weights[index], local_base, {
+            name: (t - start, w) for name, (t, w) in local_stems.items()
+        }, extra_base=baseline)
+
+    def absolute_fit(start, end, baseline=None):
+        fit = window_fit(start, end, baseline)
+        return replace(fit, phase=(fit.phase + start) % fit.beat)
+
+    def split(start, end, fit):
+        length = end - start
+        if length < 20:
+            return [(start, fit)]
+        t0, t1 = np.searchsorted(times, [start, end])
+        t, w = times[t0:t1], weights[t0:t1]
+        width = min(20., length / 2)
+        windows = [(a, a + width) for a in np.linspace(start, end - width,
+                   max(3, int(np.ceil(2 * (length - width) / width)) + 1))]
+        current = comb_hits(t, fit.beat / 2, fit.phase)
+        window_indexes = [np.searchsorted(t, [a, b]) for a, b in windows]
+        support = np.array([current[i:j] @ w[i:j] / w[i:j].sum() if w[i:j].sum() else np.nan
+                            for i, j in window_indexes])
+        if np.all(np.isnan(support)):
+            return [(start, fit)]
+        # Refit windows that have either weak absolute support or a substantial
+        # deficit relative to the coherent portion of the track.
+        threshold = max(2.5 * COMB_WIDTH / (fit.beat / 2) + .14,
+                        np.nanpercentile(support, 75) - .13)
+        minimum_length = min(10., length / 3)
+        midpoints = (t[:-1] + t[1:]) / 2
+        valid = (midpoints >= start + minimum_length) & (midpoints <= end - minimum_length)
+        if not np.any(valid):
+            return [(start, fit)]
+        trials = []
+        for (a, b), (i, j), score in zip(windows, window_indexes, support):
+            if j - i < 12 or w[i:j].sum() <= 0 or score >= threshold:
+                continue
+            alt = absolute_fit(a, b, fit.bpm)
+            # Treat a local half/double reading as the same pulse.
+            if same_rate(alt, fit) or alt.support < score + .13:
+                continue
+            improvement = np.cumsum(w * (comb_hits(t, alt.beat / 2, alt.phase) - current))
+            for gains in (improvement, improvement[-1] - improvement):
+                cut = int(np.argmax(np.where(valid, gains[:-1], -np.inf)))
+                if gains[cut] > .035 * w.sum():
+                    trials.append((float(gains[cut]), float(midpoints[cut]), alt.bpm))
+        for _, boundary, alternative in sorted(trials, reverse=True)[:3]:
+            left = absolute_fit(start, boundary, alternative)
+            right = absolute_fit(boundary, end, alternative)
+            if same_rate(left, right):
+                continue
+            before = t < boundary
+            fitted = np.where(before, comb_hits(t, left.beat / 2, left.phase),
+                              comb_hits(t, right.beat / 2, right.phase))
+            if (fitted - current) @ w < .065 * w.sum():
+                continue
+            # Refine the transition using the two fitted grids and cut in
+            # the gap between the last old attack and the first new attack.
+            advantage = comb_hits(t, left.beat / 2, left.phase) - comb_hits(t, right.beat / 2, right.phase)
+            nearby = valid & (abs(midpoints - boundary) <= 3.)
+            proposed = np.argmax(np.where(nearby, np.cumsum(w * advantage)[:-1], -np.inf))
+            return split(start, midpoints[proposed], left) + split(midpoints[proposed], end, right)
+        return [(start, fit)]
+
+    return split(0., duration, fit_pulse(times, weights, base, stems, stem_base))
+
+
+def same_rate(left, right):
+    ratio = left.bpm / right.bpm
+    return any(abs(ratio / factor - 1) < .015 for factor in (.5, 1., 2.))
+
+
+def build_timing(regions, accents, step, duration):
+    beats = []
+    segments = []
+    ends = [start for start, _ in regions[1:]] + [duration]
+    for (start, fit), end in zip(regions, ends, strict=True):
+        first = fit.phase + np.ceil((start - fit.phase) / fit.beat) * fit.beat
+        if not segments:
+            first -= fit.beat
+        # Avoid adding an almost coincident beat across a tempo boundary.
+        elif first - beats[-1][-1] < .45 * min(fit.beat, 60 / segments[-1].bpm):
+            beats[-1] = beats[-1][:-1]
+        segments.append(TempoSegment(float(first), fit.bpm))
+        stop = end if end < duration else end + fit.beat
+        beats.append(np.arange(first, stop, fit.beat))
+    beats = np.concatenate(beats)
+    meter, phase = bar_phase(accents, beats, step)
+    downbeats = beats[phase::meter]
+    if downbeats[0] > 0:
+        downbeats = np.r_[downbeats[0] - meter * regions[0][1].beat, downbeats]
+    segments[0].start = float(downbeats[0])
+    dominant = int(np.argmax(np.asarray(ends) - [start for start, _ in regions]))
+    return TimingMap(segments[dominant].bpm, beats.tolist(), downbeats.tolist(), segments,
+                     meter, regions[dominant][1].support)
 
 
 def estimate_timing(
     pulse: np.ndarray, accents: np.ndarray, transients: np.ndarray, step: float, duration: float,
-    weights: np.ndarray,
+    weights: np.ndarray, *, stem_onsets: dict[str, list[list[float]]] | None = None,
 ) -> TimingMap:
-    lags, strength = periodicity(pulse, step)
-    bpms = 60 / (lags * step)
-    prior = np.exp(-0.5 * (np.log2(bpms / 125) / 0.8) ** 2)
-    global_bpm = float(bpms[np.argmax(strength * prior)])
-    if not len(transients) or duration < 2:
-        beats = np.arange(0, duration + 0.5, 0.5)
+    times, weights, stems = timing_evidence(transients, weights, stem_onsets or {})
+    if not len(times) or not np.any(weights) or duration < 2:
+        beats = np.arange(0, duration + .5, .5)
         return TimingMap(120, beats.tolist(), beats[::4].tolist(), [TempoSegment(0, 120)], 4, 0)
 
-    # Autocorrelation can favor cross-rhythms (e.g. a three-eighth-note
-    # repeat). Check the next strong pulse candidates for phase coherence
-    # before interpreting a failed lock as changes of tempo.
-    ranked = np.argsort(strength * prior)[::-1]
-    lock = None
-    for index in ranked[:5]:
-        if index != ranked[0] and strength[index] < .65 * strength[ranked[0]]:
-            continue
-        lock = steady_pulse(transients, weights, float(bpms[index]), duration)
-        if lock:
-            break
-    if lock:
-        bpm, anchor = lock
-        period = 60 / bpm
-        first = anchor + np.floor(-anchor / period) * period
-        beats = np.arange(first, duration + period, period)
-        meter, phase = bar_phase(accents, beats, step)
-        downbeats = beats[phase::meter]
-        downbeats = np.r_[downbeats[0] - meter * period, downbeats] if downbeats[0] > 0 else downbeats
-        residual = abs((transients - anchor + period / 2) % period - period / 2)
-        confidence = float(np.average(residual < 0.04, weights=weights))
-        return TimingMap(
-            round(bpm, 3), beats.tolist(), downbeats.tolist(),
-            [TempoSegment(float(downbeats[0]), round(bpm, 3))], meter, confidence,
-        )
-
-    window = round(10 / step)
-    stride = round(2 / step)
-    centers = np.unique(np.r_[0, np.arange(stride, len(pulse), stride), len(pulse) - 1])
-    local_bpms = []
-    for center in centers:
-        values = pulse[max(0, center - window // 2):center + window // 2]
-        local_lags, local_strength = periodicity(values, step)
-        options = 60 / (local_lags * step)
-        continuity = np.exp(-0.5 * (np.log2(options / global_bpm) / 0.42) ** 2)
-        local_bpms.append(options[np.argmax(local_strength * continuity)] if (
-            np.max(local_strength) >= 0.13
-        ) else global_bpm)
-    continuous_bpm = np.interp(
-        np.arange(len(pulse)), centers, median_filter(local_bpms, size=3, mode="nearest")
-    )
-    _, frames = librosa.beat.beat_track(
-        onset_envelope=pulse, sr=round(128 / step), hop_length=128,
-        bpm=continuous_bpm, tightness=90, trim=False,
-    )
-    rough = frames * step
-    if len(rough) < 3:
-        rough = np.arange(transients[0], duration, 60 / global_bpm)
-
-    # Match beat-tracker positions to refined attacks, then reject isolated tempo excursions.
-    nearest = np.searchsorted(transients, rough).clip(0, len(transients) - 1)
-    previous = np.maximum(0, nearest - 1)
-    nearest = np.where(
-        abs(transients[previous] - rough) < abs(transients[nearest] - rough), previous, nearest
-    )
-    close = abs(transients[nearest] - rough) <= 0.055
-    observed = np.where(close, transients[nearest], rough)
-    if len(observed) < 3:
-        observed = np.arange(0, duration + 60 / global_bpm, 60 / global_bpm)
-        close = np.zeros(len(observed), dtype=bool)
-
-    intervals = np.diff(observed)
-    smooth = median_filter(intervals, size=5, mode="nearest")
-    cuts = [0]
-    for i in range(4, len(intervals) - 3):
-        if i - cuts[-1] < 8:
-            continue
-        before, after = np.median(intervals[i-4:i]), np.median(intervals[i:i+4])
-        baseline = np.median(smooth[cuts[-1]:i])
-        if min(before, after) > 0 and abs(np.log(after / before)) > 0.065 and (
-            abs(np.log(after / max(baseline, 0.01))) > 0.075
-        ):
-            if np.std(intervals[i:i+4]) < 0.12 * after:
-                cuts.append(i)
-    cuts.append(len(observed))
-    segments = []
-    fitted = []
-    for start, end in zip(cuts, cuts[1:]):
-        indexes = np.arange(start, end)
-        window_beats = observed[start:end]
-        spacing = np.median(np.diff(window_beats)) if len(window_beats) > 1 else 60 / global_bpm
-        if spacing <= 0 or not 45 <= 60 / spacing <= 250:
-            spacing = 60 / global_bpm
-        intercept = np.median(window_beats - indexes * spacing)
-        fit = abs(window_beats - (intercept + indexes * spacing)) < 0.065
-        has_fit = np.count_nonzero(fit) >= max(3, len(indexes) * 0.6)
-        if has_fit:
-            spacing, intercept = np.polyfit(indexes[fit], window_beats[fit], 1)
-            observed[start:end] = intercept + indexes * spacing
-        bpm = round(float(60 / spacing), 3)
-        segments.append(TempoSegment(float(observed[start]), bpm))
-        fitted.append(has_fit)
-
-    # The DP tracker can anticipate a transition. Keep beats from the old
-    # lattice until the last nearby transient that clearly belongs to it.
-    for i in range(1, len(segments)):
-        old, new = segments[i - 1:i + 1]
-        if not fitted[i - 1] or not fitted[i] or abs(new.bpm / old.bpm - 1) < 0.065:
-            continue
-        old_period, new_period = 60 / old.bpm, 60 / new.bpm
-        nearby = transients[abs(transients - new.start) < 1.65]
-        old_error = abs((nearby - old.start + old_period / 2) % old_period - old_period / 2)
-        new_error = abs((nearby - new.start + new_period / 2) % new_period - new_period / 2)
-        last_old = nearby[(old_error < 0.018) & (new_error > 0.065)]
-        first_new = nearby[(new_error < 0.018) & (old_error > 0.065)]
-        if not len(last_old) or not len(first_new) or last_old[-1] >= first_new[0]:
-            continue
-        lower = max(old.start, min(new.start, last_old[-1]) - old_period)
-        upper = min(observed[-1], first_new[0] + new_period)
-        boundary = new.start + np.ceil((last_old[-1] + old_period * 0.55 - new.start) / new_period) * new_period
-        past = old.start + np.ceil((lower - old.start) / old_period) * old_period
-        observed = np.r_[
-            observed[observed < lower - 1e-5],
-            np.arange(past, boundary - old_period * 0.40, old_period),
-            np.arange(boundary, upper - 1e-5, new_period),
-            observed[observed >= upper - 1e-5],
-        ]
-        new.start = float(boundary)
-
-    first_period = 60 / segments[0].bpm
-    last_period = 60 / segments[-1].bpm
-    leading = np.arange(observed[0] - first_period, -first_period, -first_period)[::-1]
-    trailing = np.arange(observed[-1] + last_period, duration + last_period, last_period)
-    beats = np.unique(np.r_[leading, observed, trailing])
-    meter, phase = bar_phase(accents, beats, step)
-    downbeats = beats[phase::meter]
-    if len(downbeats):
-        first = downbeats[0]
-        while first - meter * first_period > -meter * first_period:
-            first -= meter * first_period
-        segments[0].start = float(first)
-    dominant = segments[int(np.argmax(np.diff(cuts)))].bpm
-    return TimingMap(dominant, beats.tolist(), downbeats.tolist(), segments, meter, float(np.mean(close)))
+    base = tracked_bpm(pulse, step)
+    if any(stems[name][1].size for name in ONSET_WEIGHTS):
+        stem_pulse = np.bincount(np.rint(times / step).astype(int), weights, minlength=len(pulse))
+        stem_base = tracked_bpm(gaussian_filter1d(stem_pulse, COMB_WIDTH / step), step)
+    else:
+        stem_base = None
+    regions = tempo_regions(pulse, step, times, weights, stems, duration, base, stem_base)
+    return build_timing(regions, accents, step, duration)
 
 
 def override_timing(analysis: Analysis, bpm: float | None, offset_ms: float | None) -> Analysis:

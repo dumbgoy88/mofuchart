@@ -131,3 +131,25 @@ def test_failure_labels_and_flow_contributions():
     pauses, excess = flow_contributions([.1, .6, 1.1, 1.6, 2.1], [.1, .3, .4, 2.1], 3., [0, 1, 2, 3])
     assert pauses == {1: 1}
     assert excess.sum() > 0.
+
+
+def test_raw_grid_audit_uses_all_reference_tiers_and_bounded_constant_offset():
+    from mofuchart.benchmark.grid import grid_audit
+
+    beat = .5
+    beats = np.arange(0., 45. + beat, beat)
+    timing = TimingMap(120., beats.tolist(), beats[::4].tolist(), [TempoSegment(0., 120.)], 4, 1.)
+    hard = beats[:-1] + .027 + beat / 4
+    extreme = beats[:-1] + .027 + beat / 3
+    # A 32 ms phase mismatch exceeds the threshold in the early part of
+    # each beat, and the constant correction also handles triplet slots.
+    early = beats[:-1] - .032
+    report = grid_audit({"easy": early[early > 0] + .059, "hard": hard, "extreme": extreme}, timing, 120.)
+    assert report["tempo_ratio"] == 1.
+    assert report["official_fit_within_12ms"] == 1.
+    assert report["on_lattice_within_30ms"] == 1.
+
+    report = grid_audit({"hard": early[early > 0]}, timing, 120.)
+    assert report["on_lattice_within_30ms"] == 0.
+    assert report["on_lattice_after_offset"] == 1.
+    assert report["official_offset_ms"] == -2
