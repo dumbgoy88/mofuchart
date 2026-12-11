@@ -180,6 +180,8 @@ def generate_one(path: Path, args, title: str) -> Path:
 
 
 def build_parser():
+    from .benchmark.runner import add_parser as benchmark_parser
+
     parser = argparse.ArgumentParser(prog="mofuchart")
     commands = parser.add_subparsers(dest="command", required=True)
     analysis_parser = commands.add_parser("analyze", help="Cache audio analysis and print a summary")
@@ -232,6 +234,7 @@ def build_parser():
     cache = commands.add_parser("cache", help="Manage cached analysis")
     cache.add_argument("action", choices=("list", "clear"))
     commands.add_parser("steam", help="Find supported game installations")
+    benchmark_parser(commands)
     return parser
 
 
@@ -248,6 +251,10 @@ def main(argv=None) -> int:
                           f"{analysis.timing.meter}/4 · {len(analysis.onsets)} attacks · {analysis.separation}")
                     for segment in analysis.timing.segments:
                         print(f"  {segment.start:8.3f} s  {segment.bpm:g} BPM")
+            case "benchmark":
+                from .benchmark.runner import run
+
+                return run(args)
             case "generate":
                 print(generate_one(args.audio, args, args.title if args.title is not None else args.audio.stem))
             case "batch":

@@ -7,6 +7,16 @@ QT_QPA_PLATFORM=offscreen uv run --locked --extra gui --extra demucs --extra lyr
 
 The tests create local synthetic WAVs with click trains, a 120-to-150 BPM transition, syncopation, a two-pitch sine melody, and silence. They check BPM within 1 BPM and beat placement within 20 ms on the click fixtures. The suite also exercises analysis caching and overrides, deterministic generation, difficulty ordering, native export and schema checks, validation failures, installation and safe uninstall in a temporary directory, and Steam VDF parsing.
 
+The headless official-song benchmark has synthetic coverage for DSC flight changes, nonzero MUSIC_PLAY offsets, chord and chain handling, one-to-one onset matching, variable beat grids, rest overlap, flow metrics, and bar diagnostics. To run the local acceptance sample, use the official Steam installation and run:
+
+```sh
+export QT_QPA_PLATFORM=offscreen OPENBLAS_NUM_THREADS=1
+uv run --locked --extra gui --extra demucs --extra lyrics mofuchart benchmark \
+  --game-dir '/path/to/Hatsune Miku Project DIVA Mega Mix Plus' --split all --jobs 2
+```
+
+Use `--split dev` during development, `--split holdout` for the held-out check, and `--songs 1,10` to run a subset of the selected split. `--prepare-only` warms the research cache. The benchmark defaults to CPU Demucs, Whisper `small`, style selection `auto`, and seed 0. Cold spectral extraction is serialized so it can overlap transcription and chart generation without stacking multiple peak-memory analysis jobs. Increase `--jobs` for warmed reruns. The command prints the local report path under `~/.cache/mofuchart-research/benchmark/`.
+
 `tests/test_vocal_source.py` uses a synthetic vowel envelope and stem attacks to verify gain-independent gating with hysteresis, weak echo and unpitched drum rejection, and quarter-grid accompaniment fills in extended vocal gaps. It also checks Hard's one-face phrases, nested anchors, and source alignment on the five-tier ladder. The full suite passed 58 tests with Python 3.12, ffmpeg, both extras, and `QT_QPA_PLATFORM=offscreen`.
 
 `tests/test_syllables.py` synthesizes pitched vowels with short gaps, legato glides, and an exponential reverb tail. It checks known and imprecise word spans, acoustic-only detection, melisma duration, lyric alignment, Japanese morae, analysis-cache keys, eighth-note Hard, and the syllable metrics. The Whisper tests use an in-memory stand-in and verify mono float32 PCM at 16 kHz. The full headless suite passed 67 tests.

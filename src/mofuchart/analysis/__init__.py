@@ -33,7 +33,8 @@ def cache_entries() -> list[Path]:
                   for path in cache_directory().glob(pattern))
 
 
-def extract(path: Path, digest: str, backend: str, *, receive_voice=None, receive_stereo=None) -> Analysis:
+def extract(path: Path, digest: str, backend: str, *, receive_voice=None, receive_stereo=None,
+            observe_stems=None) -> Analysis:
     samples = decode(path)
     duration = len(samples) / SAMPLE_RATE
     spectrum = librosa.stft(samples, n_fft=1024, hop_length=HOP)
@@ -54,6 +55,8 @@ def extract(path: Path, digest: str, backend: str, *, receive_voice=None, receiv
     if stems:
         if receive_voice is not None:
             receive_voice(waveforms["vocals"])
+        if observe_stems is not None:
+            observe_stems(waveforms)
         onsets, _, _, _, stem_onsets = onset_evidence(
             spectrum, abs(harmonic), abs(percussive), samples, stems
         )
@@ -145,6 +148,7 @@ def analyze(
     path: Path, *, bpm: float | None = None, offset_ms: float | None = None, cached: bool = True,
     separation: str = "hpss", vocals: bool = False, lyrics: Path | None = None,
     vocal_model: str | None = None, vocal_language: str | None = None,
+    observe_stems=None,
 ) -> Analysis:
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -181,6 +185,8 @@ def analyze(
         options = {"receive_voice": receive_voice} if backend == "demucs" and (cached or vocals) else {}
         if backend == "demucs" and cached:
             options["receive_stereo"] = receive_stereo
+        if observe_stems is not None:
+            options["observe_stems"] = observe_stems
         analysis = extract(path, digest, backend, **options)
         if cached and (backend != "demucs" or voice is not None):
             write_json(cache, asdict(analysis))
