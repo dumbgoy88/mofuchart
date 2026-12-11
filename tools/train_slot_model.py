@@ -1,0 +1,89 @@
+"""Train aggregate slot parameters from a read-only Mega Mix+ installation."""
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import partial
+from pathlib import Path
+from time import monotonic
+
+import numpy as np
+
+from mofuchart.analysis.transcript import resolve_model
+from mofuchart.benchmark.corpus import ROOT, action_onsets, training_corpus
+from mofuchart.benchmark.grid import official_phase
+from mofuchart.benchmark.runner import prepare, prepare_environment
+from mofuchart.export.megamix import game_directory
+
+
+def fitted_songs(game, limit):
+    additional = 0
+    for song in training_corpus(game):
+        if song.split == "train" and additional >= limit:
+            break
+        try:
+            actions = {tier: action_onsets(ref, tier) for tier, ref in song.charts.items()}
+            actions = {tier: times for tier, times in actions.items() if len(times)}
+            fit, phase = official_phase(np.unique(np.concatenate(list(actions.values()))), song.bpm)
+        except ValueError as error:
+            print(f"{song.key}: {error}", flush=True)
+            continue
+        if fit >= .95:
+            additional += song.split == "train"
+            yield song, actions, phase
+
+
+def prepare_row(row, model, prepare_only):
+    song, actions, phase = row
+    measured, levels, elapsed = prepare(song, ROOT, model)
+    if prepare_only:
+        return None, elapsed
+    from mofuchart.benchmark.slot_training import training_row
+    return training_row(song, actions, phase, measured, levels), elapsed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game-dir", type=Path)
+    parser.add_argument("--additional", type=int, default=100)
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--output", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "src/mofuchart/models/slot_model.json")
+    args = parser.parse_args()
+    game = game_directory(args.game_dir)
+    if game is None:
+        parser.error("Mega Mix+ installation not found")
+    if ROOT.resolve().is_relative_to(game) or args.output.resolve().is_relative_to(game):
+        parser.error("The research cache and output must be outside the game installation")
+    if args.additional < 0 or args.jobs < 1:
+        parser.error("Expected nonnegative --additional and positive --jobs")
+    prepare_environment(ROOT)
+    model = resolve_model("small")
+    if model is None:
+        parser.error("Whisper small requires the lyrics extra")
+    started = monotonic()
+    rows = list(fitted_songs(game, args.additional))
+    results = {}
+    failures = 0
+    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+        worker = partial(prepare_row, model=model, prepare_only=args.prepare_only)
+        jobs = {pool.submit(worker, row): row[0] for row in rows}
+        for index, job in enumerate(as_completed(jobs), 1):
+            song = jobs[job]
+            try:
+                data, elapsed = job.result()
+                results[song.pv_id] = data
+                print(f"{index}/{len(rows)} {song.key}: {elapsed:.1f}s", flush=True)
+            except Exception as error:
+                failures += 1
+                print(f"{index}/{len(rows)} {song.key}: {type(error).__name__}: {error}", flush=True)
+    print(f"Prepared {len(results)}/{len(rows)} fitted recordings in {monotonic() - started:.1f}s", flush=True)
+    if not args.prepare_only:
+        from mofuchart.benchmark.slot_training import train
+        train([results[row[0].pv_id] for row in rows if row[0].pv_id in results], args.output,
+              model, args.additional)
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

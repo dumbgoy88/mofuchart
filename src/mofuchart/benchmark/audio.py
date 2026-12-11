@@ -5,24 +5,10 @@ from fcntl import LOCK_EX, flock
 from hashlib import file_digest
 from pathlib import Path
 
-import numpy as np
-
 from mofuchart.analysis import VERSION, analyze, cache_directory, read_json, write_json
+from mofuchart.analysis.levels import LEVEL_VERSION, stem_levels
 from mofuchart.analysis.separation import separate
 from mofuchart.audio import SAMPLE_RATE
-
-LEVEL_SAMPLES = SAMPLE_RATE // 20
-LEVEL_STEP = LEVEL_SAMPLES / SAMPLE_RATE
-
-
-def stem_levels(waveforms):
-    levels = {}
-    for name, wave in waveforms.items():
-        padded = np.pad(wave, (0, -len(wave) % LEVEL_SAMPLES))
-        blocks = padded.reshape(-1, LEVEL_SAMPLES)
-        levels[name] = np.sqrt(np.mean(blocks ** 2, axis=1)).round(6).tolist()
-    return levels
-
 
 @contextmanager
 def exclusive(path):
@@ -34,7 +20,7 @@ def exclusive(path):
 def measure(path: Path, root: Path, model: str | None):
     with path.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
-    levels_path = root / "official" / "stem-levels" / f"v1-{digest}.json"
+    levels_path = root / "official" / "stem-levels" / f"{LEVEL_VERSION}-{digest}.json"
 
     def save(waveforms):
         write_json(levels_path, stem_levels(waveforms))

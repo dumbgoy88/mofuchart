@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .audio import LEVEL_STEP
+from mofuchart.analysis.levels import LEVEL_STEP
 from .metrics import bar_indices, windows
 
 

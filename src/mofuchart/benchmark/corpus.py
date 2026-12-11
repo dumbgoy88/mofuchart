@@ -81,6 +81,31 @@ def extract_audio(song: Song, root: Path) -> Path:
     return path
 
 
+def training_corpus(game: Path) -> list[Song]:
+    """Return the fixed benchmark and eligible additional archive recordings."""
+    songs = corpus(game, "all")
+    entries, files = _official(game)
+    seen = {song.audio for song in songs}
+    fixed = {song.pv_id for song in songs}
+    for pv_id, fields in sorted(entries.items()):
+        if pv_id == EXCLUDED or pv_id in fixed:
+            continue
+        try:
+            bpm = float(fields.get("bpm", "nan"))
+            if not 20 <= bpm <= 400:
+                continue
+            audio = _asset(files, fields.get("song_file_name", f"rom/sound/song/pv_{pv_id:03}.ogg"))
+            refs = {tier: Reference(stars, _asset(files, filename))
+                    for tier, (stars, filename, _) in _chart_refs(fields).items()}
+        except ValueError:
+            continue
+        if audio in seen or "hard" not in refs or "extreme" not in refs:
+            continue
+        seen.add(audio)
+        songs.append(Song(pv_id, fields["song_name"], bpm, "train", audio, refs))
+    return songs
+
+
 def action_onsets(reference: Reference, tier: str) -> np.ndarray:
     decoded = read_chart(reference.member.read(), tier, reference.stars)
     return playable_times(decoded.hit_ticks, decoded.chart.notes)
