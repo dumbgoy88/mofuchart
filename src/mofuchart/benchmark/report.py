@@ -125,11 +125,11 @@ def failure_lines(patterns):
     pause_total = sum(row["pauses"] for row in patterns.values())
     jump_total = sum(row["positive_jump"] for row in patterns.values())
     lines = [
-        "| Pattern | Flagged bars | Action error | Generated-only pauses | Share of positive excess jump |",
+        "| Pattern | Bars | Action error | Generated-only pauses | Share of positive excess jump |",
         "| --- | ---: | ---: | ---: | ---: |",
     ]
     ranked = sorted(patterns.items(),
-                    key=lambda item: (item[0].startswith("other · "), -item[1]["positive_jump"], item[0]))
+                    key=lambda item: (item[0].startswith("unflagged · "), -item[1]["positive_jump"], item[0]))
     for label, counts in ranked:
         pauses = counts["pauses"]
         pause_display = f"{pauses} ({pauses / pause_total:.1%})" if pause_total else "0"

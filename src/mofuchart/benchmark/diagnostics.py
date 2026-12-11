@@ -141,12 +141,16 @@ def find_failures(audio_bars, official_counts, generated_counts, pool, generated
     for index, bar in enumerate(bars):
         labels = failure_patterns(bars, index)
         # Missing rests also qualifying as bursts count once in the ranking.
-        kind, pattern = labels[0] if labels else ("other", "other bars")
-        counts = summary.setdefault(f"{kind} · {pattern}", Counter())
-        counts.update(pauses=pauses[index], positive_jump=float(jumps[index]))
+        difference = bar.ours - bar.official
         if labels:
-            error = abs(bar.ours - bar.official)
-            counts.update(bars=1, action_error=error)
+            kind, pattern = labels[0]
+        else:
+            kind = "unflagged"
+            pattern = {-1: "fewer actions", 0: "equal action count", 1: "more actions"}[np.sign(difference)]
+        counts = summary.setdefault(f"{kind} · {pattern}", Counter())
+        error = abs(difference)
+        counts.update(pauses=pauses[index], positive_jump=float(jumps[index]), bars=1, action_error=error)
+        if labels:
             failures.extend({"kind": kind, "pattern": pattern, "bar": index, "action_error": error}
                             for kind, pattern in labels)
     return failures, [asdict(bar) for bar in bars], summary
