@@ -38,9 +38,9 @@ def test_ft_chart_geometry_commands_and_clock(tmp_path):
     script = write_dsc(song, report.chart)
     hits = inspect_dsc(script)
     assert [(time, args[0]) for time, args in hits] == [
-        (501, 0), (501, 1), (501, 12), (900, 12), (1000, 12), (1150, 12),
+        (501, 12), (900, 12), (1000, 12), (1150, 12),  # f draws no chords; a star wins
     ]
-    assert hits[0][1][3:9] == (240000, 120000, 45000, 1, 250000, 200)
+    assert hits[0][1][3:9] == (240000, 135000, 45000, 1, 250000, 200)
 
     clock, music, branch = 0, None, 0
     converted = []
@@ -98,7 +98,7 @@ def test_cli_converts_included_mod(tmp_path, monkeypatch, capsys):
     db = (result / "pv_db.txt").read_text()
     assert "pv_710.performer.0.chara=LUK" in db
     assert "pv_710.difficulty.extreme.level=17" in db
-    assert len(inspect_dsc((result / "script/pv710/pv_710_extreme.dsc").read_bytes())) == 6
+    assert len(inspect_dsc((result / "script/pv710/pv_710_extreme.dsc").read_bytes())) == 4
     info = sf.info(result / "sound/song/pv_710.ogg")
     assert (info.channels, info.samplerate, info.subtype) == (4, 48000, "VORBIS")
     assert "Dropped: opcode 84=1" in capsys.readouterr().err
@@ -256,3 +256,18 @@ def test_stage_screen_time_follows_field_switches():
               NS(tick=400, opcode=14, args=(1,)), NS(tick=450, opcode=32, args=()))
     report = NS(chart=NS(pv_commands=events))
     assert stage_screen_time([report], [{"stage": "A"}, {"stage": "B"}]) == {"A": 150, "B": 300}
+
+
+def test_f_chords_fold_into_targets_f_can_draw(tmp_path):
+    def target(kind, x, at=100000):
+        return (1, at, 6, kind, x, 135000, 0, 250000, 200, 1)
+
+    words = [0x14012316, 1, 0, 58, 1000, 25,
+             *target(0, 100000), *target(3, 300000),           # triangle + square
+             *target(1, 100000, 150000), *target(2, 300000, 150000), *target(0, 200000, 150000)]
+    words += [1, 300000, 32, 0]
+    report = read_chart(struct.pack(f"<{len(words)}i", *words), "extreme", 5)
+    song = Song("Test", "", "", 120, tmp_path / "audio.ogg", 3, 0, (), (report.chart,))
+    hits = inspect_dsc(write_dsc(song, report.chart))
+    assert [args[0] for _, args in hits] == [4, 5]
+    assert [args[3] for _, args in hits] == [100000, 100000]

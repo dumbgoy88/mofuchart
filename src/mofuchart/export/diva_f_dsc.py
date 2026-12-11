@@ -4,7 +4,7 @@ import struct
 from collections import defaultdict
 from itertools import groupby
 
-from .diva_f_profile import target_type
+from .diva_f_profile import STAR, target_type
 from .dsc_timing import target_schedule
 from .ph_reader import Chart, Note, Song
 
@@ -13,13 +13,35 @@ END, TIME, MIKU_DISP, TARGET, CHANGE_FIELD, MUSIC_PLAY, BAR_TIME_SET, PV_END = 0
 TARGET_FLYING_TIME, PV_BRANCH_MODE, MOVIE_PLAY, MOVIE_DISP = 58, 65, 67, 68
 
 
-def _target(note: Note, flight: int, hold_length: int = -1, release: int = -1) -> tuple[int, ...]:
+def _target(note: Note, flight: int, hold_length: int = -1, release: int = -1,
+            kind: int | None = None) -> tuple[int, ...]:
     return (
-        TARGET, target_type(note), hold_length, release,
-        round(note.x * 250), round(note.y * 240_000 / 1080),
+        TARGET, target_type(note) if kind is None else kind, hold_length, release,
+        round(note.x * 250), round(note.y * 250),
         round(((note.angle + 270) % 360 - 180) * 1000), round(note.frequency),
         round(note.distance * 250), round(note.amplitude), flight, 3,
     )
+
+
+def _fold_chords(members) -> list[tuple[Note, int]]:
+    """DIVA f draws no chords: two targets due together never appear on screen.
+
+    Each chord becomes one target that f can show. A held member keeps its hold, a star
+    stays a star, and otherwise the first face button becomes its double (button + arrow).
+    """
+    folded = []
+    for _, chord in groupby((note for _, note in members), key=lambda note: note.time):
+        chord = list(chord)
+        kinds = [target_type(note) for note in chord]
+        if len(chord) == 1:
+            folded.append((chord[0], kinds[0]))
+            continue
+        held = [i for i, note in enumerate(chord) if note.end_time is not None]
+        star = [i for i, kind in enumerate(kinds) if kind == STAR]
+        keep = (held or star or [0])[0]
+        kind = kinds[keep]
+        folded.append((chord[keep], kind + 4 if kind < 4 else kind))
+    return folded
 
 
 def write_dsc(song: Song, chart: Chart, *, stock_pv: bool = False) -> bytes:
@@ -56,13 +78,13 @@ def write_dsc(song: Song, chart: Chart, *, stock_pv: bool = False) -> bytes:
         if flight != active_flight:
             commands[tick].extend((TARGET_FLYING_TIME, flight))
             active_flight = flight
-        for _, note in members:
+        for note, kind in _fold_chords(members):
             length = note.end_time - note.time if note.end_time is not None else None
             if length is None:
-                commands[tick].extend(_target(note, flight))
+                commands[tick].extend(_target(note, flight, kind=kind))
             else:
-                commands[tick].extend(_target(note, flight, length * 100))
-                commands[tick + length * 100].extend(_target(note, flight, release=1))
+                commands[tick].extend(_target(note, flight, length * 100, kind=kind))
+                commands[tick + length * 100].extend(_target(note, flight, release=1, kind=kind))
 
     commands[end].append(PV_END)
     commands[max(commands)].append(END)

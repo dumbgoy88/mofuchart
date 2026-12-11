@@ -149,9 +149,9 @@ def test_cli_package_round_trip(ph_song, tmp_path, monkeypatch, capsys):
     notes = read_song(ph_song).charts[0].notes
     targets = inspect_dsc(script.read_bytes())
     hits = [(hit, args) for hit, args in targets if args[2] == -1]
-    assert sorted(time for time, _ in hits) == [note.time for note in notes]
-    assert [args[0] for _, args in hits] == [0, 9, 0, 1, 5, 12, 12, 12, 12, 12, 2, 3, 1]
-    assert hits[0][1][3:9] == (86312, 62222, 45000, 1, 250000, 400)
+    assert sorted(time for time, _ in hits) == sorted({note.time for note in notes})  # chords fold to one target
+    assert [args[0] for _, args in hits] == [0, 9, 4, 5, 12, 12, 12, 12, 12, 6, 1]
+    assert hits[0][1][3:9] == (86312, 70000, 45000, 1, 250000, 400)
     assert hits[1][1][1:3] == (40000, -1)
     assert [(hit, args[0:3]) for hit, args in targets if args[2] == 1] == [(1100, (9, -1, 1))]
     audio = rom / "sound/song/pv_602.ogg"
