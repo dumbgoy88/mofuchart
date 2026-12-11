@@ -5,7 +5,7 @@ uv sync --locked --extra gui --extra demucs --extra lyrics
 QT_QPA_PLATFORM=offscreen uv run --locked --extra gui --extra demucs --extra lyrics pytest -q
 ```
 
-The tests create local synthetic WAVs with click trains, a 120-to-150 BPM transition, syncopation, a two-pitch sine melody, and silence. They check BPM within 1 BPM and beat placement within 20 ms on the click fixtures. The suite also exercises analysis caching and overrides, deterministic generation, difficulty ordering, native export and schema checks, validation failures, installation and safe uninstall in a temporary directory, and Steam VDF parsing.
+The tests create local synthetic WAVs with click trains, a 120-to-150 BPM transition, syncopation, a two-pitch sine melody, and silence. They check exact BPM and beat placement within 20 ms on the click fixtures. Synthetic stem attacks cover a competing dotted-quarter pulse, and a fractional-tempo track with a noisy middle checks drift and false tempo changes. The suite also exercises analysis caching and overrides, deterministic generation, difficulty ordering, native export and schema checks, validation failures, installation and safe uninstall in a temporary directory, and Steam VDF parsing.
 
 The headless official-song benchmark has synthetic coverage for DSC flight changes, nonzero MUSIC_PLAY offsets, chord and chain handling, one-to-one onset matching, variable beat grids, rest overlap, flow metrics, and bar diagnostics. To run the local acceptance sample, use the official Steam installation and run:
 
@@ -40,6 +40,22 @@ uv run --locked mofuchart export 'output/無重力で-ね-4dc27fc8' --format ppd
 Without `--style`, generation compares eight profiles on the Extreme candidate and keeps the best ladder. Review `quality.md` for stem error, ghost notes, repeat measures and playability flags. Read `listen/<difficulty>.txt` as a listening proxy: each bar shows the chart on a 16th-slot lane above voice activity and raw vocal and drum attacks, then each note's position, motivating stem and pitch. Dense passages should sit on clusters of vocal attacks and rests on vocal gaps.
 
 The acceptance folder stays in `output/`. The game format checks use the public serializer and real Workshop files. A headless attempt with the installed Steam build stopped at Steamworks initialization before it could load the chart. Live editor and gameplay verification remain open.
+
+## Automatic tempo acceptance
+
+Run automatic detection with the CPU separation backend on the two local recordings. The `analyze` command prints the inferred timing without installing or exporting anything.
+
+```sh
+export QT_QPA_PLATFORM=offscreen OPENBLAS_NUM_THREADS=1
+uv run --locked --extra gui --extra demucs --extra lyrics mofuchart analyze \
+  '/home/dumbgoy/Music/mofuchart/doggirl anthem (Remix) [JxtZ6yQQ3ec].opus' --separation demucs
+uv run --locked --extra gui --extra demucs --extra lyrics mofuchart analyze \
+  '/home/dumbgoy/無重力で（ね！）- 惑世いと (Music Video) [UmSQgsqDb5g].opus' --separation demucs
+```
+
+Expect a single tempo for each song, 188.000 BPM for doggirl anthem and 135.000 BPM for 無重力で（ね！）. Doggirl anthem's first nonnegative downbeat should be near 320 ms. The first printed tempo start can be one bar earlier.
+
+The official-song benchmark fits the phase of each track's PV DB tempo to the official action times at ±12 ms. It reports the tempo ratio and the percentage of unique Hard and Extreme actions within ±30 ms of the raw audio grid's 16th or triplet slots. The compensated score shows the best share after applying one constant shift to the official times within ±35 ms. The grid audit uses the audio analysis before any benchmark-only PV DB override. Keep detailed per-song results in the local research cache.
 
 ## Vocal-source acceptance run
 

@@ -6,9 +6,13 @@ The CLI generates a native Project Heartbeat song folder with five charted diffi
 
 `mofuchart benchmark` runs both note-source modes against 139 official charts from 30 local Mega Mix+ songs. The 20-song development set and 10-song holdout are fixed. The benchmark reads the Steam archives in place and stores extracted audio, analysis caches, and per-song reports under `~/.cache/mofuchart-research/`. The report includes onset and rest agreement, density and flow metrics, and bar strips that show where each chart places actions alongside measured voice activity, stem energy, and candidate counts. On the holdout, Hard vocals mode measures 13.93 pauses/min and 0.70 jump versus official 5.91 and 0.48. Hard auto measures 7.10 and 0.55, with a 1.81 s median longest gap versus 4.98 s official. The warmed full run took 94 s and the dev rerun took 155 s. [Benchmark baseline](docs/research/benchmark_baseline.md)
 
+## Audio tempo and phase
+
+Analysis v11 fits exact tempo to the weighted stem attacks, with refined mix attacks and HPSS available when using the mix alone. The fit tests dotted and octave interpretations of the tracked pulse. It checks local windows for evidence of a tempo change before introducing a new segment. Bar phase still comes from audio accents. The benchmark now measures raw tempo and grid alignment against locally decoded official action times, with a second lattice score after fitting a bounded constant shift. [Benchmark baseline](docs/research/benchmark_baseline.md)
+
 ## Syllable-timed vocal charts
 
-Vocal mode combines Whisper word spans with vocal-band flux, energy dips, and pitch and voicing evidence. The v10 cache keeps separated voice and raw transcription. The v13 cache keeps the fitted syllable timing by audio, model, language override, and lyric text. English uses dictionary pronunciation and stress where available. Japanese reassembles Whisper's word fragments and counts morae. The acoustic detector also covers strong attacks in long gaps in the transcript.
+Vocal mode combines Whisper word spans with vocal-band flux, energy dips, and pitch and voicing evidence. The analysis cache keeps separated voice and raw transcription. The v13 cache keeps the fitted syllable timing by audio, model, language override, and lyric text. English uses dictionary pronunciation and stress where available. Japanese reassembles Whisper's word fragments and counts morae. The acoustic detector also covers strong attacks in long gaps in the transcript.
 
 The installed doggirl remake used CPU int8 large-v3, the supplied lyrics, the 188 BPM grid at 320 ms, and technical style at density 1.04. Seed 3 passed the layout checks at that density. The lyric-assisted version matched 98.4% of the supplied token sequence by sequence alignment, compared with 84.3% from the transcript alone. Hard word-start recall rose from 67.6% to 68.3%. Extreme and Extra Extreme syllable recall rose from 74.7% and 78.6% to 75.6% and 79.5%.
 
