@@ -26,6 +26,7 @@ from .alignment import alignment_errors, alignment_summary, choose_timing
 from .audio import measure
 from .corpus import ROOT, action_onsets, corpus, extract_audio
 from .diagnostics import describe_audio, find_failures
+from .grid import grid_audit
 from .metrics import bar_edges, compare, follow_sources
 
 MODES = ("auto", "vocals")
@@ -94,6 +95,7 @@ def benchmark_song(song, root, model, style, seed, prepare_only=False):
         "duration_s": duration, "meter": analysis.timing.meter, "vocal_timing": analysis.vocal_timing,
         "language": analysis.vocal_language, "analysis_seconds": analysis_seconds,
         "alignment": audits, "alignment_before_override": raw_audits,
+        "grid": grid_audit(expected, measured.timing, song.bpm),
         "source_counts": sources, "modes": {},
     }
 

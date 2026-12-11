@@ -27,7 +27,10 @@ def pool_counts(rows):
 
 
 def tempo_summary(rows):
-    return {"songs": len(rows), "exact": sum(row["tempo"]["within_1pct"] for row in rows),
+    grids = [row["grid"] for row in rows]
+    return {"median_lattice": median_field(grids, "on_lattice_within_30ms"),
+            "median_offset_lattice": median_field(grids, "on_lattice_after_offset"),
+            "songs": len(rows), "exact": sum(row["tempo"]["within_1pct"] for row in rows),
             "octave": sum(row["tempo"]["octave_equivalent"] for row in rows),
             "overrides": sum(row["tempo"]["overridden"] for row in rows),
             "statuses": dict(Counter(row["tempo"]["status"] for row in rows))}
@@ -152,7 +155,9 @@ def aggregate_lines(aggregate):
         lines.extend([f"## {split.title()}", "",
                       f"Tempo agreement at ±1% was {totals['exact']}/{totals['songs']} at the PV DB rate "
                       f"and {totals['octave']}/{totals['songs']} including half/double tempo. "
-                      f"Audio-supported PV DB overrides totaled {totals['overrides']}.",
+                      f"Audio-supported PV DB overrides totaled {totals['overrides']}. "
+                      f"Median raw Hard/Extreme lattice share was {totals['median_lattice']:.1%} "
+                      f"and {totals['median_offset_lattice']:.1%} with constant-offset compensation.",
                       "", "### Hard DSC alignment", "",
                       "| Audio evidence | Songs | Median absolute (ms) | Median p90 (ms) | Median signed (ms) | Within 20 ms |",
                       "| --- | ---: | ---: | ---: | ---: | ---: |", *alignment_lines(group["alignment"]),
@@ -208,10 +213,16 @@ def show_counts(counts):
 
 def song_report(song):
     tempo = song["tempo"]
+    grid = song["grid"]
     lines = [f"# {song['title']} ({song['id']})", "",
              f"{song['split'].title()} · {song['duration_s']:.1f} s · {song['meter']}/4 · {song['vocal_timing']}",
              f"Tempo in BPM · detected {tempo['detected']:g} · PV DB {tempo['official']:g} · "
              f"used {tempo['used_bpm']:g} · {tempo['status']}", "",
+             f"Official fixed-grid fit within 12 ms · {grid['official_fit_within_12ms']:.1%}. "
+             f"Raw audio / PV DB tempo ratio · {grid['tempo_ratio']:.3f}. "
+             f"Hard/Extreme on the raw audio lattice within 30 ms · {grid['on_lattice_within_30ms']:.1%}, "
+             f"or {grid['on_lattice_after_offset']:.1%} after subtracting "
+             f"{grid['official_offset_ms']:+d} ms from the official hit times.", "",
              "Hard alignment errors on the chosen audio grid", "",
              "| Evidence | Median absolute (ms) | p90 absolute (ms) | Signed median (ms) |",
              "| --- | ---: | ---: | ---: |"]
@@ -244,6 +255,10 @@ METHOD_LINES = [
     "Values in paired columns are generated / official. Tier measurements use song medians unless "
     "noted. Attribution and IOI distributions pool action onsets. Chords count once and slide-chain links "
     "are omitted. Bar boundaries and beat positions come from audio analysis.",
+    "",
+    "The official fixed-grid check fits the phase of the PV DB tempo to all available tiers at ±12 ms. "
+    "The lattice check tests unique Hard and Extreme action times against the raw audio 1/16 or triplet "
+    "grid at ±30 ms and repeats the comparison after the best constant shift within ±35 ms.",
     "",
     "Onset F1 uses one-to-one matching within ±50 ms. Grid F1 matches occupied 1/16 slots exactly after "
     "snapping and merging. Bar bias is generated minus official. The jump metric divides mean absolute "
