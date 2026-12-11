@@ -1,0 +1,23 @@
+# Playlist for `mofuchart vita-build`. Relative paths are relative to this file; ~ works.
+#   mofuchart vita-build playlist.toml            build only
+#   mofuchart vita-build playlist.toml --vita3k   ...and copy into Vita3K
+#   mofuchart vita-build playlist.toml --push     ...and send changed files to the Vita
+#   mofuchart vita-build playlist.toml --vpk      ...and write the side-install VPK
+
+pv_db = "/path/to/Vita3K/ux0/app/PCSE00326/rom/pv_db.txt"   # base MMFE song database
+out = "vita-build"                                         # build folder (packages, merged, VPK)
+mmfe = "/path/to/MMFE21622.7z"                             # for --vpk: MMFE archive or app folder
+vita3k_app = "/path/to/Vita3K/ux0/app/PCSE00326"            # for --vita3k
+vita_ftp = "192.168.0.10:1337"                              # for --push (bgFTP or VitaShell)
+title_id = "MOFU00001"                                      # the side install on the Vita
+title = "PD MofuChart Test"
+
+# Each song replaces one MMFE slot and takes over its place in the song list.
+[[song]]
+ph = "/path/to/steamapps/workshop/content/1216230/1234567890"  # Project Heartbeat song folder
+slot = 607
+
+[[song]]
+mm_pv_id = 401                     # Mega Mix+ PV (read from the local Steam install)
+song_name = "Kataomoi Samba"       # optional song-list title
+slot = 600

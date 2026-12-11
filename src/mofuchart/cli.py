@@ -14,7 +14,7 @@ from .analysis.separation import available as demucs_available
 from .analysis.transcript import resolve_model
 from .difficulty import DIFFICULTIES
 from . import diva_f_install
-from .export import diva_f, diva_f_merge, megamix, megamix_to_f, ppd
+from .export import diva_f, diva_f_merge, megamix, megamix_to_f, ppd, vita_build, vita_vpk
 from .export.heartbeat import Metadata, chart_data, export_song, write_json
 from .export.ph_reader import require_local_output
 from .evaluate import evaluate_folder
@@ -226,6 +226,12 @@ def build_parser():
     port.add_argument("--song-name", help="Song list title for the Vita (default: the source's romaji, else its title)")
     megamix_export_options(port)
     vita_export_options(port, required=True)
+    vita = commands.add_parser("vita-build", help="Build a playlist of Vita songs; optionally install or push it")
+    vita.add_argument("playlist", type=Path, help="Playlist TOML (see docs/vita-playlist.example.toml)")
+    vita.add_argument("--force", action="store_true", help="Re-export every song even if unchanged")
+    vita.add_argument("--vpk", action="store_true", help="Also write the side-install VPK (needs mmfe =)")
+    vita.add_argument("--vita3k", action="store_true", help="Copy the result into Vita3K (needs vita3k_app =)")
+    vita.add_argument("--push", action="store_true", help="Send changed files to the Vita over FTP (needs vita_ftp =)")
     merger = commands.add_parser("merge-diva-f", help="Merge Vita overrides against a loose base ROM")
     merger.add_argument("packages", nargs="+", type=Path)
     merger.add_argument("--pv-db", required=True, type=Path, help="Base loose rom/pv_db.txt")
@@ -301,6 +307,24 @@ def main(argv=None) -> int:
                     unlock_record=args.unlock_record, fill_difficulties=args.fill_difficulties or "copy",
                 )
                 announce_export(result, "diva-f")
+            case "vita-build":
+                playlist = vita_build.load_playlist(args.playlist)
+                rom_patch = vita_build.build(playlist, force=args.force)
+                if args.vpk:
+                    if playlist.mmfe is None:
+                        raise ValueError("Set mmfe = in the playlist to build the VPK")
+                    vpk = playlist.out / f"{playlist.title_id}.vpk"
+                    vita_vpk.build_vpk(playlist.mmfe, rom_patch, vpk, title_id=playlist.title_id, title=playlist.title)
+                    print(f"VPK: {vpk}")
+                if args.vita3k:
+                    if playlist.vita3k_app is None:
+                        raise ValueError("Set vita3k_app = in the playlist to install into Vita3K")
+                    vita_build.install_vita3k(rom_patch, playlist.vita3k_app)
+                if args.push:
+                    if playlist.vita_ftp is None:
+                        raise ValueError("Set vita_ftp = in the playlist to push to the Vita")
+                    vita_build.push(rom_patch, playlist.vita_ftp, playlist.title_id,
+                                    playlist.out / f"pushed-{playlist.title_id}.json")
             case "merge-diva-f":
                 require_local_output(args.out)
                 replacements = {}

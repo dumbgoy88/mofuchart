@@ -114,7 +114,15 @@ See [TESTING.md](TESTING.md) for checks and [FORMAT_RESEARCH.md](FORMAT_RESEARCH
 
 ## Experimental Project DIVA f Vita overrides
 
-Use a local loose MMFE `rom/pv_db.txt` as the base. The default package targets retail `PCSE00326` and its `rom_patch/rom` override folder. Use `--layout repatch` for a legacy `MMFE21622/rom` package or `--title-id` to select a different title ID. `--unlock-record` adds an unlock record using the adjacent MMFE unlock table.
+The easiest route is a playlist. List each song (a Project Heartbeat folder or a Mega Mix+ PV) with the MMFE slot it replaces, as in [docs/vita-playlist.example.toml](docs/vita-playlist.example.toml), then run:
+
+```sh
+uv run --locked --all-extras mofuchart vita-build playlist.toml --vita3k --push
+```
+
+It re-exports only songs whose files or exporter code changed, merges them, copies the result into Vita3K (`--vita3k`), and sends only the changed files to the side install on a real Vita over FTP, reading each back to verify it (`--push`, with bgFTP or VitaShell's FTP running). `--vpk` writes the side-install VPK, which installs MMFE a second time under `title_id` with its own save; after installing it, copy `ux0:app/MMFE21622/rom` (copy, not move) into `ux0:app/<title_id>/`.
+
+The individual steps are also available. Use a local loose MMFE `rom/pv_db.txt` as the base. The default package targets retail `PCSE00326` and its `rom_patch/rom` override folder. Use `--layout repatch` for a legacy `MMFE21622/rom` package or `--title-id` to select a different title ID. `--unlock-record` adds an unlock record using the adjacent MMFE unlock table.
 
 ```sh
 BASE=/path/to/PCSE00326/rom/pv_db.txt
