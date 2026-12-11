@@ -208,3 +208,54 @@ For Phase B, use the dev Hard official median of 6.76 pauses/min and 0.48 jump a
 ## Run verification
 
 The Hard attack-alignment median was within 20 ms on 18 of 20 dev songs and 8 of 10 holdout songs. The largest song median was 35.8 ms on dev and 20.7 ms on holdout. The dev rerun took 155 s with three workers, and the full warmed run took 94 s with six. The two dev aggregates matched exactly. The analysis used Whisper plus acoustic syllable fitting on 29 songs and acoustic syllable fitting on one. The headless synthetic test suite passed all 104 tests.
+
+## Audio tempo refit
+
+The 30-song before/after comparison used the same charts, source modes, seed, and style selection as the baseline. The before run used the warmed analysis cache at `82f3339`. The after run regenerated timing and sections from the same decoded audio and reused cached Demucs attacks, pitch, activity, and syllable measurements. The activity and intensity arrays used to rebuild sections were read at cache precision. An independent cold analysis of nine songs reproduced the grid audit and all 88 tier and mode comparison rows.
+
+The official reference fits the phase of the PV DB BPM against the union of action times across available tiers. The steady cohort comprises the 27 songs with at least 90% of those times within 12 ms of a fixed 16th-or-triplet lattice. The raw-grid test uses unique Hard and Extreme actions within ±30 ms of a 16th or triplet slot on the detected timing map. A second pass shifts all official actions by one constant in the ±35 ms range. These two scores precede any audio-supported metadata overrides used for chart generation.
+
+| Timing result | Before | After |
+| --- | ---: | ---: |
+| Dev PV DB BPM within ±1%, including half/double | 14/20 | 18/20 |
+| Holdout PV DB BPM within ±1%, including half/double | 7/10 | 9/10 |
+| Steady songs at the PV DB tempo or its octave | 20/27 | 27/27 |
+| Steady songs with at least 97% of actions on the raw lattice | 15/27 | 25/27 |
+| Steady songs with at least 97% of actions on the lattice after shifting | 18/27 | 27/27 |
+| Songs with a single estimated segment | 14/30 | 29/30 |
+
+All six dotted-quarter readings recovered the PV DB tempo. Two raw lattice failures have late official actions and both reach 100% with one offset. The one segmented result closely follows the official actions despite a dominant tempo mismatch against the PV DB tag. Three other charts previously suspected of needing a variable grid had complete reference fits in every tested window on a constant lattice at twice the tracked audio pulse.
+
+The warmed baseline took 94 s with six workers. The after replay took 419 s with four workers, including mix feature extraction and section rebuilding. With one BLAS thread, tempo fitting alone took 0.070 → 0.096 s median CPU time over the sample and under 1 s on its 235 s recording. Both local acceptance recordings passed automatic tempo detection using fresh CPU Demucs analysis. The headless suite passed 108 tests.
+
+Values below are before → after song medians. Count-based flow columns describe the generated charts. The official comparison values are in the preceding baseline tables. Hard onset F1 improved in all four split and source groups. Auto pauses and jump increased in each split, and vocal-mode pauses fell. Holdout Hard rest IoU increased in both modes.
+
+### Dev
+
+| Mode | Tier | F1 | Grid F1 | Pauses/min | Jump | Rest IoU | Bar MAE | Bar bias | Bar r | Empty 1 s | Longest gap (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| auto | easy | 0.49 → 0.51 | 0.49 → 0.51 | 16.48 → 17.35 | 0.68 → 0.72 | 0.34 → 0.32 | 1.24 → 1.06 | 0.04 → 0.06 | 0.31 → 0.31 | 0.15 → 0.15 | 2.41 → 2.45 |
+| auto | normal | 0.56 → 0.60 | 0.56 → 0.60 | 10.88 → 12.26 | 0.56 → 0.60 | 0.31 → 0.34 | 1.44 → 1.26 | 0.13 → 0.10 | 0.43 → 0.38 | 0.10 → 0.11 | 2.00 → 2.25 |
+| auto | hard | 0.60 → 0.61 | 0.59 → 0.61 | 7.02 → 10.30 | 0.50 → 0.62 | 0.29 → 0.31 | 1.83 → 1.62 | 0.01 → -0.05 | 0.48 → 0.45 | 0.07 → 0.09 | 1.96 → 2.03 |
+| auto | extreme | 0.61 → 0.63 | 0.59 → 0.62 | 5.44 → 8.00 | 0.51 → 0.56 | 0.27 → 0.32 | 1.95 → 1.84 | 0.34 → 0.24 | 0.43 → 0.42 | 0.06 → 0.07 | 1.67 → 1.84 |
+| auto | extra extreme | 0.60 → 0.63 | 0.60 → 0.63 | 4.69 → 6.61 | 0.47 → 0.52 | 0.27 → 0.33 | 1.88 → 1.92 | 0.39 → 0.39 | 0.44 → 0.43 | 0.06 → 0.07 | 1.64 → 1.93 |
+| vocals | easy | 0.50 → 0.50 | 0.48 → 0.47 | 17.26 → 14.39 | 0.69 → 0.68 | 0.41 → 0.40 | 1.27 → 1.10 | -0.55 → -0.46 | 0.42 → 0.39 | 0.25 → 0.22 | 6.00 → 5.82 |
+| vocals | normal | 0.54 → 0.54 | 0.53 → 0.54 | 14.23 → 11.61 | 0.60 → 0.59 | 0.43 → 0.44 | 1.39 → 1.25 | -0.84 → -0.62 | 0.54 → 0.50 | 0.20 → 0.18 | 5.82 → 5.64 |
+| vocals | hard | 0.56 → 0.57 | 0.55 → 0.57 | 14.61 → 11.58 | 0.60 → 0.65 | 0.43 → 0.42 | 1.88 → 1.56 | -1.72 → -1.21 | 0.54 → 0.55 | 0.20 → 0.18 | 5.73 → 5.73 |
+| vocals | extreme | 0.59 → 0.58 | 0.57 → 0.54 | 6.98 → 7.09 | 0.49 → 0.49 | 0.47 → 0.46 | 1.55 → 1.41 | -1.01 → -0.59 | 0.58 → 0.55 | 0.14 → 0.14 | 4.69 → 4.54 |
+| vocals | extra extreme | 0.58 → 0.57 | 0.55 → 0.53 | 7.26 → 7.58 | 0.50 → 0.50 | 0.52 → 0.50 | 1.70 → 1.55 | -1.21 → -0.86 | 0.59 → 0.54 | 0.15 → 0.15 | 4.69 → 4.54 |
+
+### Holdout
+
+| Mode | Tier | F1 | Grid F1 | Pauses/min | Jump | Rest IoU | Bar MAE | Bar bias | Bar r | Empty 1 s | Longest gap (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| auto | easy | 0.39 → 0.43 | 0.39 → 0.43 | 14.55 → 15.74 | 0.58 → 0.76 | 0.33 → 0.32 | 1.17 → 1.17 | 0.27 → 0.22 | 0.36 → 0.36 | 0.14 → 0.16 | 3.11 → 2.34 |
+| auto | normal | 0.49 → 0.55 | 0.50 → 0.55 | 8.15 → 12.73 | 0.52 → 0.66 | 0.27 → 0.30 | 1.49 → 1.35 | 0.29 → -0.04 | 0.43 → 0.38 | 0.09 → 0.11 | 2.36 → 2.16 |
+| auto | hard | 0.54 → 0.62 | 0.55 → 0.62 | 7.10 → 11.32 | 0.55 → 0.62 | 0.26 → 0.27 | 1.85 → 1.51 | 0.40 → 0.30 | 0.43 → 0.44 | 0.07 → 0.10 | 1.81 → 2.06 |
+| auto | extreme | 0.55 → 0.62 | 0.55 → 0.62 | 6.08 → 9.93 | 0.53 → 0.62 | 0.25 → 0.25 | 2.03 → 1.81 | 0.34 → 0.20 | 0.39 → 0.38 | 0.07 → 0.08 | 1.72 → 2.01 |
+| auto | extra extreme | 0.55 → 0.64 | 0.56 → 0.63 | 4.05 → 8.79 | 0.45 → 0.62 | 0.27 → 0.26 | 1.88 → 1.66 | 0.48 → 0.41 | 0.41 → 0.31 | 0.07 → 0.07 | 1.65 → 2.17 |
+| vocals | easy | 0.45 → 0.47 | 0.45 → 0.47 | 16.62 → 15.30 | 0.73 → 0.69 | 0.38 → 0.44 | 1.03 → 1.04 | -0.29 → -0.13 | 0.38 → 0.42 | 0.30 → 0.24 | 5.59 → 5.59 |
+| vocals | normal | 0.48 → 0.52 | 0.48 → 0.52 | 13.93 → 12.75 | 0.68 → 0.63 | 0.35 → 0.34 | 1.52 → 1.31 | -0.77 → -0.48 | 0.43 → 0.45 | 0.25 → 0.19 | 5.91 → 5.08 |
+| vocals | hard | 0.51 → 0.56 | 0.51 → 0.56 | 13.93 → 10.80 | 0.70 → 0.63 | 0.32 → 0.33 | 2.20 → 1.45 | -2.04 → -0.91 | 0.42 → 0.47 | 0.25 → 0.19 | 5.91 → 5.08 |
+| vocals | extreme | 0.55 → 0.56 | 0.57 → 0.52 | 7.87 → 7.66 | 0.53 → 0.50 | 0.37 → 0.39 | 2.28 → 1.61 | -1.94 → -0.90 | 0.46 → 0.46 | 0.13 → 0.13 | 5.16 → 4.78 |
+| vocals | extra extreme | 0.61 → 0.65 | 0.60 → 0.58 | 7.06 → 6.80 | 0.51 → 0.49 | 0.38 → 0.39 | 1.87 → 1.16 | -1.11 → -0.33 | 0.47 → 0.48 | 0.11 → 0.11 | 5.16 → 4.78 |
