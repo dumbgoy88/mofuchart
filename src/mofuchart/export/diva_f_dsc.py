@@ -49,15 +49,39 @@ def _fold_chords(members) -> list[tuple[Note, int]]:
 
 
 def _thin_star_runs(notes: tuple[Note, ...]) -> tuple[Note, ...]:
-    """Drop stars that follow another star more closely than f's stock charts ever do."""
+    """Thin star runs denser than f's stock charts, keeping every 2nd, 4th, ... star.
+
+    A run is consecutive lone stars less than MIN_STAR_GAP_MS apart. Keeping a power-of-two
+    stride from the first star leaves the run evenly spaced on the same rhythmic grid.
+    """
     per_time = Counter(note.time for note in notes)
-    kept, last = [], None
+
+    def lone_star(note):
+        return per_time[note.time] == 1 and target_type(note) == STAR
+
+    kept, run = [], []
+
+    def flush():
+        if len(run) > 1:
+            gap = (run[-1].time - run[0].time) / (len(run) - 1)
+            stride = 1
+            while stride * gap < MIN_STAR_GAP_MS:
+                stride *= 2
+            kept.extend(run[::stride])
+        else:
+            kept.extend(run)
+        run.clear()
+
     for note in notes:
-        lone_star = per_time[note.time] == 1 and target_type(note) == STAR
-        if lone_star and last is not None and target_type(last) == STAR and note.time - last.time < MIN_STAR_GAP_MS:
+        if lone_star(note) and run and note.time - run[-1].time < MIN_STAR_GAP_MS:
+            run.append(note)
             continue
-        kept.append(note)
-        last = note
+        flush()
+        if lone_star(note):
+            run.append(note)
+        else:
+            kept.append(note)
+    flush()
     return tuple(kept)
 
 

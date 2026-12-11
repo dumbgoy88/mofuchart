@@ -281,5 +281,6 @@ def test_f_star_runs_keep_stock_spacing(tmp_path):
     report = read_chart(struct.pack(f"<{len(words)}i", *words), "extreme", 5)
     song = Song("Test", "", "", 120, tmp_path / "audio.ogg", 3, 0, (), (report.chart,))
     hits = inspect_dsc(write_dsc(song, report.chart))
-    assert [args[3] for _, args in hits] == [100000, 130000]
-    assert hits[1][0] - hits[0][0] == 120
+    # Every fourth star stays, so the run keeps an even 160 ms rhythm.
+    assert [args[3] for _, args in hits] == [100000, 140000]
+    assert hits[1][0] - hits[0][0] == 160
